@@ -326,6 +326,21 @@ const commands = {
     console.log('Config hot-reloads, no restart needed.');
   },
 
+  'set-always-card': (value) => {
+    value = String(value || '').trim().toLowerCase();
+    if (!['on', 'off', 'true', 'false'].includes(value)) {
+      console.error('Usage: admin.js set-always-card <on|off>');
+      process.exit(1);
+    }
+    const enabled = value === 'on' || value === 'true';
+    const config = loadConfig();
+    if (!config.message) config.message = {};
+    config.message.alwaysCard = enabled;
+    saveConfigOrExit(config);
+    console.log(`Always card: ${enabled ? 'ON' : 'OFF'}`);
+    console.log('Config hot-reloads, no restart needed.');
+  },
+
   'migrate-groups': () => {
     const config = loadConfig();
     const result = migrateGroupConfig(config);
@@ -380,6 +395,7 @@ Commands:
 
   Message Settings:
   set-markdown-card <on|off>          Toggle markdown card rendering
+  set-always-card <on|off>            Send all text replies as cards (requires markdown card on)
 
 Permission flow:
   Private DM:  dmPolicy (open|allowlist|owner) + dmAllowFrom

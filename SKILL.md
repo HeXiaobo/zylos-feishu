@@ -436,12 +436,13 @@ Outgoing messages can be rendered as interactive cards with proper markdown form
 ```json
 {
   "message": {
-    "useMarkdownCard": true
+    "useMarkdownCard": true,
+    "alwaysCard": false
   }
 }
 ```
 
-On by default. Note mobile display limitation: cards cannot be long-pressed to copy on mobile. Can be disabled via `node admin.js set-markdown-card off`. When enabled (cards cannot be long-pressed to copy on mobile). When enabled, messages containing markdown are auto-detected and sent as cards; plain text messages are sent normally. Falls back to plain text if card sending fails.
+On by default. Note mobile display limitation: cards cannot be long-pressed to copy on mobile. Can be disabled via `node admin.js set-markdown-card off`. When `useMarkdownCard` is enabled, messages containing markdown are auto-detected and sent as cards; plain text messages are sent normally unless `message.alwaysCard` is also set to `true` (`node admin.js set-always-card on`), which sends all outgoing text as cards. Falls back to plain text if card sending fails.
 
 ## Session Groups (multi-session Core)
 
