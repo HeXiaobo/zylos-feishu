@@ -109,7 +109,11 @@ if (!config.enabled) {
 const CARD_MEDIA_PREFIX = '[MEDIA:card]';
 const isCardMessage = message.startsWith(CARD_MEDIA_PREFIX);
 const cardPath = isCardMessage ? message.slice(CARD_MEDIA_PREFIX.length) : '';
-const mediaMatch = isCardMessage ? null : message.match(/^\[MEDIA:(\w+)\](.+)$/);
+const mediaMatch = isCardMessage ? null : message.match(/^\[MEDIA:(\w+)\]([^\r\n]+)$/);
+if (message.includes('[MEDIA:') && !isCardMessage && !mediaMatch) {
+  console.error('Error: ERR_MEDIA_FORMAT: use [MEDIA:type]/absolute/path as the entire message; send explanations in a separate message');
+  process.exit(1);
+}
 
 /**
  * Split long message into chunks (markdown-aware).
@@ -333,6 +337,9 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
  */
 async function sendMedia(type, filePath) {
   const trimmedPath = filePath.trim();
+  if (type === 'file' && (!fs.existsSync(trimmedPath) || !fs.statSync(trimmedPath).isFile())) {
+    throw new Error('ERR_MEDIA_FILE: attachment file does not exist or is not a regular file');
+  }
   const { chatId, root, parent } = parsedEndpoint;
   // p2p DMs never reply-to (invisible in the 1:1 view); only groups reply.
   const replyTarget = chooseReplyTarget(parsedEndpoint);
@@ -374,11 +381,11 @@ async function sendMedia(type, filePath) {
     if (replyTarget) {
       try {
         const result = await replyToMessage(replyTarget, JSON.stringify({ file_key: uploadResult.fileKey }), 'file');
-        if (result.success) return;
+        if (result.success) return { success: true, messageId: result.messageId, msgType: type };
         console.log('[feishu] File reply failed, falling back to sendFile:', result.message);
         if (parent && root && parent !== root) {
           const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file');
-          if (rootReply.success) return;
+          if (rootReply.success) return { success: true, messageId: rootReply.messageId, msgType: type };
           console.log('[feishu] File root reply fallback failed, falling back to sendFile:', rootReply.message);
         }
       } catch (err) {
@@ -386,7 +393,7 @@ async function sendMedia(type, filePath) {
         if (parent && root && parent !== root) {
           try {
             const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file');
-            if (rootReply.success) return;
+            if (rootReply.success) return { success: true, messageId: rootReply.messageId, msgType: type };
           } catch {}
         }
       }
@@ -395,6 +402,7 @@ async function sendMedia(type, filePath) {
     if (!sendResult.success) {
       throw new Error(`Failed to send file: ${sendResult.message}`);
     }
+    return { success: true, messageId: sendResult.messageId, msgType: type };
   } else {
     throw new Error(`Unsupported media type: ${type}`);
   }
@@ -471,8 +479,11 @@ async function send() {
       await recordOutgoing(`[sent card] ${result.summary}`);
     } else if (mediaMatch) {
       const [, mediaType, mediaPath] = mediaMatch;
-      await sendMedia(mediaType, mediaPath);
+      const result = await sendMedia(mediaType, mediaPath);
       await recordOutgoing(mediaType === 'image' ? '[sent image]' : '[sent file]');
+      if (mediaType === 'file') {
+        console.log(`[feishu] media sent msg_type=${result.msgType} message_id=${result.messageId}`);
+      }
     } else {
       await sendText(endpointId, message);
       await recordOutgoing(message);
