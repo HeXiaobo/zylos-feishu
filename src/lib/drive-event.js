@@ -93,7 +93,7 @@ export function createDriveEventHandler({ eventType, getSettings, fetchImpl = gl
       return { code: 0, msg: 'success' };
     } catch {
       logger.warn('[feishu] Drive event receiver failed; delivery outcome is unknown');
-      return { code: 1, msg: 'receiver unavailable' };
+      throw new Error('drive event receiver unavailable');
     }
   };
 }

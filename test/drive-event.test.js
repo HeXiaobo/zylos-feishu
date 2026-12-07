@@ -91,7 +91,7 @@ test('duplicate event IDs are forwarded once after receiver success', async () =
   assert.equal(calls, 1);
 });
 
-test('timeout returns a failure receipt without throwing', async () => {
+test('timeout throws so the WebSocket SDK can send a failure acknowledgement', async () => {
   const handler = handlerFor({ fetchImpl: async (_url, options) => {
     await new Promise((resolve, reject) => {
       const keepEventLoopAlive = setTimeout(resolve, 500);
@@ -102,12 +102,12 @@ test('timeout returns a failure receipt without throwing', async () => {
     });
     return { ok: true };
   }, logger: { warn() {} } });
-  assert.deepEqual(await handler(event()), { code: 1, msg: 'receiver unavailable' });
+  await assert.rejects(handler(event()), /drive event receiver unavailable/);
 });
 
-test('permission rejection returns a failure receipt', async () => {
+test('permission rejection throws so the WebSocket SDK can send a failure acknowledgement', async () => {
   const handler = handlerFor({ fetchImpl: async () => ({ ok: false, status: 403 }), logger: { warn() {} } });
-  assert.deepEqual(await handler(event()), { code: 1, msg: 'receiver unavailable' });
+  await assert.rejects(handler(event()), /drive event receiver unavailable/);
 });
 
 test('any Base field value change triggers forwarding', async () => {
