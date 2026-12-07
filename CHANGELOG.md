@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.201] - 2026-12-07
+
+### Added
+- Add a default-off Base record change handler. Forward any field value change to the authenticated loopback receiver as a schema 2.0 envelope with per-field SHA1 digests; ignore events whose field values did not change. Sheet events are outside this change.
+
 ## [0.4.2] - 2026-11-21
 
 ### Fixed
