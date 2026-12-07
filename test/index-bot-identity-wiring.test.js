@@ -20,7 +20,7 @@ const SRC = RAW.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, (c) => c.replace(/[^\n]/g, 
 
 const ENSURE_LINE = /^[ \t]*await botIdentity\.ensureForMessage\(\);[ \t]*$/gm;
 const FETCH_LINE = /^[ \t]*await botIdentity\.fetchAtStartup\(\);[ \t]*$/gm;
-const DEDUP_LINE = /^[ \t]*if \(isDuplicate\(messageId\)\) return;[ \t]*$/gm;
+const DEDUP_LINE = /^[ \t]*if \(!inboxRetry && isDuplicate\(messageId\)\) return;[ \t]*$/gm;
 const GUARD_LINE = /^[ \t]*if \(saveConfig\(next\)\) config = next;[ \t]*$/gm;
 
 function matches(text, re) {
@@ -46,7 +46,7 @@ function handleMessageBody() {
   return SRC.slice(start, ends.length ? Math.min(...ends) : undefined);
 }
 
-test('handleMessage awaits ensureForMessage exactly once, after dedup and before the mention check', () => {
+test('handleMessage awaits ensureForMessage after dedup, while durable retries bypass the initial claim', () => {
   const body = handleMessageBody();
   const dedup = onlyMatch(body, DEDUP_LINE, 'dedup check');
   const wait = onlyMatch(body, ENSURE_LINE, 'awaited ensureForMessage()');

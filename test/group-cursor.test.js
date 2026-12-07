@@ -314,7 +314,7 @@ describe('src/index.js wiring (source checks)', () => {
       assert.match(statement, /onSuccess:\s*(?:markCursorDelivered|workIntakeEnvelope\s*\?\s*async \(response\) => \{\s*markCursorDelivered\(\);)/,
         'each group C4 send must advance the cursor only after Core accepts it');
     }
-    assert.match(groupBranch, /const groupRejectReply = async \(notice\) => \{[\s\S]*?if \(notice == null\) \{[\s\S]*?markCursorDelivered\(\);/);
+    assert.match(groupBranch, /const groupRejectReply = async \(notice\) => \{[\s\S]*?if \(notice === null\) \{[\s\S]*?markCursorDelivered\(\);/);
   });
 
   test('group context is read after the cursor; updateCursor refuses to move it back', () => {

@@ -18,10 +18,11 @@ function functionSource(startMarker, endMarker) {
 const SEND_TO_C4 = functionSource('async function sendToC4(', '\nfunction executeC4Receive(');
 const HANDLE_MESSAGE = functionSource('async function handleMessage(', '\nfunction persistInboundMessage(');
 
-function makeHarness(scenario) {
+function makeHarness(scenario, { ownerBound = true, dmAllowed = true } = {}) {
   let c4Calls = 0;
   let workIntakeCalls = 0;
   let typingSettles = 0;
+  let ownerBindCalls = 0;
   const response = {
     assistantResponse: { requestId: 'assistant-request-1' },
     workIntake: { decision: 'create_task' },
@@ -31,7 +32,7 @@ function makeHarness(scenario) {
     console: { log() {}, warn() {}, error() {} },
     INTERNAL_SECRET: 'test-secret',
     C4_RECEIVE: '/fake/c4-receive.js',
-    config: { owner: { bound: true }, dmPolicy: 'owner', message: {} },
+    config: { owner: { bound: ownerBound }, dmPolicy: 'owner', message: {} },
     botIdentity: {
       appId: 'app-id', openId: 'bot-id', appName: 'bot',
       async ensureForMessage() {},
@@ -46,8 +47,9 @@ function makeHarness(scenario) {
     isSmartGroup: () => false,
     hasExactBotMention: () => false,
     isOwner: () => true,
-    async bindOwner() { return true; },
-    async isDmAllowed() { return true; },
+    async bindOwner() { ownerBindCalls++; return true; },
+    async isDmAllowed() { return dmAllowed; },
+    async sendMessage() { return { success: true }; },
     async extractMessageContent() {
       return { text: 'hello', imageKeys: [], fileKey: null, fileName: null };
     },
@@ -98,24 +100,30 @@ function makeHarness(scenario) {
   };
   return {
     run: () => run(event),
-    counts: () => ({ c4Calls, workIntakeCalls, typingSettles }),
+    counts: () => ({ c4Calls, workIntakeCalls, typingSettles, ownerBindCalls }),
   };
 }
 
 test('ordinary private message completes the real sendToC4 success path', async () => {
   const harness = makeHarness('ordinary');
   await harness.run();
-  assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 0, typingSettles: 0 });
+  assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 0, typingSettles: 0, ownerBindCalls: 0 });
 });
 
 test('WorkIntake private message completes sendToC4 and handles its result', async () => {
   const harness = makeHarness('work-intake');
   await harness.run();
-  assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 1, typingSettles: 1 });
+  assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 1, typingSettles: 1, ownerBindCalls: 0 });
 });
 
 test('task-intent private message completes sendToC4 and settles typing', async () => {
   const harness = makeHarness('task-intent');
   await harness.run();
-  assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 0, typingSettles: 1 });
+  assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 0, typingSettles: 1, ownerBindCalls: 0 });
+});
+
+test('an unbound first DM sender is checked and rejected without owner promotion', async () => {
+  const harness = makeHarness('ordinary', { ownerBound: false, dmAllowed: false });
+  await harness.run();
+  assert.deepEqual(harness.counts(), { c4Calls: 0, workIntakeCalls: 0, typingSettles: 0, ownerBindCalls: 0 });
 });

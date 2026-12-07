@@ -486,7 +486,7 @@ describe('index.js wiring (source checks)', () => {
     const groupEnd = src.indexOf('\n    };', groupStart) + '\n    };'.length;
     const group = src.slice(groupStart, groupEnd);
     assert.match(group, /sendThreadAwareMessage\(/);
-    assert.match(group, /notice == null[\s\S]*?markCursorDelivered\(\)/);
+    assert.match(group, /notice === null[\s\S]*?markCursorDelivered\(\)/);
   });
 });
 

@@ -48,8 +48,8 @@ function makeDeps({ replyResults, sendResult } = {}) {
   return {
     calls,
     deps: {
-      replyToMessage: async (target, content, msgType) => {
-        calls.reply.push({ target, content, msgType });
+      replyToMessage: async (target, content, msgType, options) => {
+        calls.reply.push({ target, content, msgType, options });
         const result = replies[Math.min(replyIndex++, replies.length - 1)];
         if (result instanceof Error) throw result;
         return result;
@@ -134,6 +134,7 @@ test('topic thread replies to parent||root, not to the plain chat', async (t) =>
     {
       chatId: CHAT,
       type: 'group',
+      thread: 'omt_test_thread',
       root: 'om_test_root',
       parent: 'om_test_parent',
       msg: 'om_test_msg',
@@ -145,6 +146,32 @@ test('topic thread replies to parent||root, not to the plain chat', async (t) =>
   assert.equal(result.via, 'reply');
   assert.equal(calls.send.length, 0);
   assert.deepEqual(calls.reply.map((c) => c.target), ['om_test_parent']);
+  assert.equal(calls.reply[0].options.replyInThread, true);
+  assertAllInteractive(calls);
+});
+
+test('p2p topic card replies into the topic thread', async (t) => {
+  const dir = tmpdir(t);
+  const cardPath = writeCard(dir, VALID_CARD);
+  const { calls, deps } = makeDeps();
+
+  const result = await sendCard(
+    {
+      chatId: CHAT,
+      type: 'p2p',
+      thread: 'omt_test_thread',
+      root: 'om_test_root',
+      parent: 'om_test_parent',
+      msg: 'om_test_msg',
+      cardPath,
+    },
+    deps,
+  );
+
+  assert.equal(result.via, 'reply');
+  assert.deepEqual(calls.reply.map((c) => c.target), ['om_test_parent']);
+  assert.equal(calls.reply[0].options.replyInThread, true);
+  assert.equal(calls.send.length, 0);
   assertAllInteractive(calls);
 });
 

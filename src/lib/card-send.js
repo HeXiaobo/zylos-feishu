@@ -113,14 +113,15 @@ export function cardSummary(card) {
 /**
  * Read, validate, route and send one card file.
  *
- * Routing matches images/files: p2p always sends to the chat (a reply is not
- * surfaced in the 1:1 view); groups reply to the thread/message when the
- * endpoint carries one, fall back to the thread root when the reply target was
- * a nested parent, then to a plain send. Every attempt is still a card.
+ * Ordinary p2p messages send to the chat because a reply is not surfaced in
+ * the main 1:1 view. Topic DMs and groups reply within the supplied thread;
+ * groups fall back to the thread root when a nested parent is unavailable,
+ * then to a plain send. Every attempt is still a card.
  *
  * @param {object} params
  * @param {string} params.chatId
  * @param {string} [params.type] - 'p2p' | 'group'
+ * @param {string} [params.thread]
  * @param {string} [params.root]
  * @param {string} [params.parent]
  * @param {string} [params.msg]
@@ -134,12 +135,12 @@ export function cardSummary(card) {
  *   ERR_CARD_TOO_LARGE / ERR_CARD_SEND
  */
 export async function sendCard(
-  { chatId, type, root, parent, msg, cardPath } = {},
+  { chatId, type, thread, root, parent, msg, cardPath } = {},
   { replyToMessage, sendMessage, readCard = readCardFile } = {},
 ) {
   const { card, content } = readCard(cardPath);
 
-  const replyTarget = chooseReplyTarget({ type, root, parent, msg });
+  const replyTarget = chooseReplyTarget({ type, thread, root, parent, msg });
   const attempts = [];
   if (replyTarget) {
     attempts.push({ via: 'reply', target: replyTarget });
@@ -162,7 +163,9 @@ export async function sendCard(
     try {
       result = attempt.via === 'send'
         ? await sendMessage(chatId, content, 'chat_id', 'interactive')
-        : await replyToMessage(attempt.target, content, 'interactive');
+        : await replyToMessage(attempt.target, content, 'interactive', {
+          replyInThread: Boolean(thread),
+        });
     } catch (err) {
       failures.push({ code: err?.code, message: err?.message });
       continue;

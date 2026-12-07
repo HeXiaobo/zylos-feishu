@@ -2240,20 +2240,6 @@ async function extractMessageContent(message) {
   }
 }
 
-// Bind the first private chat user as owner, matching the v0.4.2 bootstrap behavior.
-async function bindOwner(userId, openId) {
-  const userName = await resolveUserName(userId, openId);
-  const previousOwner = config.owner;
-  config.owner = { bound: true, user_id: userId, open_id: openId, name: userName };
-  if (!saveConfig(config)) {
-    config.owner = previousOwner;
-    console.error('[feishu] Failed to persist owner binding');
-    return null;
-  }
-  console.log(`[feishu] Owner bound: ${userName} (${userId})`);
-  return userName;
-}
-
 // Check if user is owner
 function isOwner(userId, openId) {
   const ownerIds = trustedOwnerIds(config.owner);
@@ -2361,7 +2347,11 @@ async function handleMessage(data, metadata = {}) {
   // DEBUG: log threading fields for analysis
   console.log(`[feishu] DEBUG threading: msg=${messageId} root=${rootId} parent=${parentId} thread=${threadId} upper=${upperMessageId}`);
 
-  if (isDuplicate(messageId)) return;
+  // The durable inbox owns retries for the same row. Its first attempt still
+  // participates in cross-path dedupe; later attempts must not be mistaken for
+  // already completed work by the process Map or shared claim store.
+  const inboxRetry = Number.isInteger(metadata.attempt) && metadata.attempt > 1;
+  if (!inboxRetry && isDuplicate(messageId)) return;
   await botIdentity.ensureForMessage();
   botOpenId = botIdentity.openId || botOpenId;
   botAppId = botIdentity.appId || botAppId;
@@ -2387,9 +2377,6 @@ async function handleMessage(data, metadata = {}) {
   // privilege comes only from an explicit trusted binding, and group access is
   // the intersection of group, member, and per-sender policies.
   let senderIsOwnerAtIngress = false;
-  if (chatType === 'p2p' && !config.owner?.bound) {
-    if (!(await bindOwner(senderUserId, senderOpenId))) return;
-  }
   if (chatType === 'p2p' && !(await isDmAllowed(senderUserId, senderOpenId, sender))) {
     console.log(`[feishu] Private message from non-allowed user ${senderUserId} (dmPolicy=${config.dmPolicy || 'owner'}), rejecting`);
     sendMessage(chatId, "Sorry, I'm not available for private messages. Please ask my owner to grant you access.").catch(() => {});
@@ -2716,7 +2703,9 @@ async function handleMessage(data, metadata = {}) {
     const smartNoMention = groupActivation.smartMode && !mentionedAtIngress;
     const silentGroup = config.c4?.smartNoMentionSilent === true && smartNoMention;
     const groupRejectReply = async (notice) => {
-      if (notice == null) {
+      // Only sendToC4 passes explicit null when Core confirms persistence.
+      // Undefined also comes from local media failures and must remain failed.
+      if (notice === null) {
         await settleTypingIndicator(messageId);
         markCursorDelivered();
         return;
