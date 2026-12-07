@@ -155,11 +155,15 @@ test('opaque Feishu route facts resolve without shifting DM or topic replies', (
     .toString('base64url')}`;
   assert.deepEqual(resolveFeishuRouteTarget(encode('feishu-route', {
     chatType: 'p2p', chatId: 'oc-dm', messageId: 'om-dm', rootId: null, parentId: null,
-  })), { chatId: 'oc-dm', chatType: 'p2p', replyToMessageId: 'om-dm' });
+  })), { chatId: 'oc-dm', chatType: 'p2p', replyToMessageId: 'om-dm', replyInThread: false });
+  assert.deepEqual(resolveFeishuRouteTarget(encode('feishu-route', {
+    chatType: 'p2p', chatId: 'oc-dm', messageId: 'om-topic', threadId: 'omt-topic',
+    rootId: 'om-root', parentId: 'om-parent',
+  })), { chatId: 'oc-dm', chatType: 'p2p', replyToMessageId: 'om-parent', replyInThread: true });
   assert.deepEqual(resolveFeishuRouteTarget(encode('feishu-source', {
     chatType: 'topic_group', chatId: 'oc-topic', messageId: 'om-topic',
     rootId: 'om-root', parentId: 'om-parent',
-  })), { chatId: 'oc-topic', chatType: 'group', replyToMessageId: 'om-parent' });
+  })), { chatId: 'oc-topic', chatType: 'group', replyToMessageId: 'om-parent', replyInThread: false });
 });
 
 test('durable lanes accept concurrently and restart reuses one reply handle and presence', async () => {

@@ -10,6 +10,7 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import crypto from 'crypto';
+import { execFile } from 'node:child_process';
 import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'node:url';
@@ -1109,7 +1110,7 @@ function buildAssistantRequest(messageId, { requireIdle } = {}) {
   });
 }
 
-async function openConversationResponse({ chatId, chatType, messageId, rootId, parentId, request, initialPhase, streamKind }) {
+async function openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId, request, initialPhase, streamKind }) {
   const responseRequest = request || buildAssistantRequest(messageId);
   if (!replyRefactorV1Enabled) {
     // Legacy mode has no card completion path (the projection port is wired only
@@ -1128,7 +1129,8 @@ async function openConversationResponse({ chatId, chatType, messageId, rootId, p
         chatType,
         replyToMessageId: chatType === 'group'
           ? (parentId || rootId || messageId)
-          : (messageId || null),
+          : (threadId ? (parentId || rootId || messageId || null) : (messageId || null)),
+        replyInThread: chatType === 'p2p' && Boolean(threadId),
       },
       ...(initialPhase ? { initialPhase } : {}),
       ...(streamKind ? { streamKind } : {}),
@@ -1924,6 +1926,7 @@ async function handleWorkIntakeResult(response, {
   chatType,
   rootId,
   parentId,
+  threadId,
   assistantRequest,
 }) {
   if (!workIntakeResultHandler) {
@@ -1945,6 +1948,7 @@ async function handleWorkIntakeResult(response, {
             messageId: context.messageId,
             rootId: context.rootId,
             parentId: context.parentId,
+            threadId: context.threadId,
             request: context.assistantRequest,
             streamKind: 'task',
             ...(plainMode
@@ -1976,6 +1980,7 @@ async function handleWorkIntakeResult(response, {
           messageId: context.messageId,
           rootId: context.rootId,
           parentId: context.parentId,
+          threadId: context.threadId,
           request: context.assistantRequest,
         });
         return opened
@@ -2002,6 +2007,7 @@ async function handleWorkIntakeResult(response, {
     chatType,
     rootId,
     parentId,
+    threadId,
     assistantRequest,
   });
 }
@@ -2547,7 +2553,7 @@ async function handleMessage(data, metadata = {}) {
 
     // Handle images (lazy download: only when message is being sent to C4)
     if (imageKeys.length > 0) {
-      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId });
+      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId });
       const mediaPaths = [];
       for (const imgKey of imageKeys) {
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -2569,7 +2575,7 @@ async function handleMessage(data, metadata = {}) {
     }
 
     if (fileKey) {
-      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId });
+      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId });
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       let localPath = null;
       try {
@@ -2601,7 +2607,7 @@ async function handleMessage(data, metadata = {}) {
     if (workIntakeEnvelope) {
       assistantRequest = buildAssistantRequest(messageId);
     } else if (taskRoute?.kind !== 'task-intent') {
-      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId });
+      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId });
     }
     await sendToC4('feishu', endpoint, msg, rejectReply, {
       taskEnvelope: taskRoute?.kind === 'task-intent'
@@ -2612,7 +2618,6 @@ async function handleMessage(data, metadata = {}) {
       priority: dmPriority,
       onSuccess: workIntakeEnvelope
         ? async (response) => {
-          markCursorDelivered();
           const result = await handleWorkIntakeResult(response, {
             inboundEnvelope: workIntakeEnvelope,
             endpoint,
@@ -2621,6 +2626,7 @@ async function handleMessage(data, metadata = {}) {
             chatType,
             rootId,
             parentId,
+            threadId,
             assistantRequest,
           });
           if (['create_task', 'confirm'].includes(response?.workIntake?.decision)) {
@@ -2629,8 +2635,8 @@ async function handleMessage(data, metadata = {}) {
           return result;
         }
         : taskRoute?.kind === 'task-intent'
-          ? async () => { markCursorDelivered(); await settleTypingIndicator(messageId); }
-          : markCursorDelivered,
+          ? async () => { await settleTypingIndicator(messageId); }
+          : undefined,
     });
     return;
   }
@@ -2829,6 +2835,7 @@ async function handleMessage(data, metadata = {}) {
             chatType,
             rootId,
             parentId,
+            threadId,
             assistantRequest,
           });
           if (['create_task', 'confirm'].includes(response?.workIntake?.decision)) {

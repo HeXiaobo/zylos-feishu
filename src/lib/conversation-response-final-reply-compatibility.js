@@ -62,6 +62,7 @@ function normalizeTarget(rawTarget) {
     replyToMessageId: target.replyToMessageId === null
       ? null
       : requireText(target.replyToMessageId, 'resolved Feishu target replyToMessageId'),
+    replyInThread: target.replyInThread === true,
   };
 }
 

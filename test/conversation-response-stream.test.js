@@ -2112,6 +2112,23 @@ for (const mode of ['cardkit', 'ordinary', 'plain']) {
   }));
 }
 
+test('topic DM status and final answer stay inside the source thread', () => withState(async stateDirectory => {
+  const {client, calls} = createClient();
+  const stream = createConversationResponseStream({client, stateDirectory});
+  await stream.open({
+    requestId: 'assistant.feishu.om_topic',
+    target: { ...target(), replyToMessageId: 'om_topic_parent', replyInThread: true },
+  });
+  await stream.completeWithFullAnswer({ requestId: 'assistant.feishu.om_topic', output: 'topic answer' });
+  const replies = calls.filter(([name]) => name === 'reply');
+  assert.equal(replies.length, 2);
+  for (const [,payload] of replies) {
+    assert.equal(payload.path.message_id, 'om_topic_parent');
+    assert.equal(payload.data.reply_in_thread, true);
+  }
+  assert.equal(calls.filter(([name]) => name === 'send').length, 0);
+}));
+
 test('explicitly rejected DM quotes fall back to base send for status and answer', () => withState(async stateDirectory => {
   const {client, calls} = createClient();
   client.im.message.reply = async payload => { calls.push(['rejected-reply', payload]); return {code: 230011, msg: 'source recalled'}; };

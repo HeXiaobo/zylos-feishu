@@ -180,6 +180,18 @@ function requireExactFields(value, fields, field) {
   }
 }
 
+function requireResponseTargetFields(value, field) {
+  const required = ['chatId', 'chatType', 'replyToMessageId'];
+  const allowed = new Set([...required, 'replyInThread']);
+  const keys = Object.keys(value);
+  if (!required.every(key => Object.hasOwn(value, key)) || keys.some(key => !allowed.has(key))) {
+    throw new TypeError(`${field} contains unsupported or missing fields`);
+  }
+  if (Object.hasOwn(value, 'replyInThread') && typeof value.replyInThread !== 'boolean') {
+    throw new TypeError(`${field}.replyInThread must be a boolean`);
+  }
+}
+
 function requireSuccess(response, operation) {
   if (response?.code !== 0) {
     const error = new Error(response?.msg || `${operation} failed`);
@@ -496,7 +508,7 @@ function renderAnswerCard({ answer, summary, part = 0, totalParts = 1 }) {
 
 function normalizeTarget(value) {
   const target = requireRecord(value, 'target');
-  requireExactFields(target, ['chatId', 'chatType', 'replyToMessageId'], 'target');
+  requireResponseTargetFields(target, 'target');
   const chatId = requireText(target.chatId, 'target.chatId');
   if (!['p2p', 'group'].includes(target.chatType)) throw new TypeError('target.chatType is unsupported');
   const replyToMessageId = target.replyToMessageId === null
@@ -505,7 +517,12 @@ function normalizeTarget(value) {
   if (target.chatType === 'group' && !replyToMessageId) {
     throw new TypeError('group response streams require replyToMessageId');
   }
-  return { chatId, chatType: target.chatType, replyToMessageId };
+  return {
+    chatId,
+    chatType: target.chatType,
+    replyToMessageId,
+    replyInThread: target.replyInThread === true,
+  };
 }
 
 async function sendMessage(client, target, msgType, content, uuid) {
@@ -516,7 +533,12 @@ async function sendMessage(client, target, msgType, content, uuid) {
     try {
       return requireSuccess(await client.im.message.reply({
         path: { message_id: target.replyToMessageId },
-        data: { ...data, ...(target.chatType === 'p2p' ? { reply_in_thread: false } : {}) },
+        data: {
+          ...data,
+          ...(target.replyInThread
+            ? { reply_in_thread: true }
+            : (target.chatType === 'p2p' ? { reply_in_thread: false } : {})),
+        },
       }), 'Feishu conversation response reply');
     } catch (error) {
       // Deleted/unavailable sources or unsupported DM quotes must not lose the
@@ -1271,13 +1293,14 @@ export function createConversationResponseStream({
     requireExactFields(request, ['requestId', 'target', 'output'], 'completed response request');
     const requestId = requireText(request.requestId, 'requestId');
     const targetValue = requireRecord(request.target, 'target');
-    requireExactFields(targetValue, ['chatId', 'chatType', 'replyToMessageId'], 'target');
+    requireResponseTargetFields(targetValue, 'target');
     const target = {
       chatId: requireText(targetValue.chatId, 'target.chatId'),
       chatType: targetValue.chatType,
       replyToMessageId: targetValue.replyToMessageId === null
         ? null
         : requireText(targetValue.replyToMessageId, 'target.replyToMessageId'),
+      replyInThread: targetValue.replyInThread === true,
     };
     if (!['p2p', 'group'].includes(target.chatType)) {
       throw new TypeError('target.chatType is unsupported');
