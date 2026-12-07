@@ -71,6 +71,22 @@ zylos uninstall feishu
 | 管理员在任意群 @机器人 | 除非群聊被全局禁用，否则回复 |
 | 未知用户 | 忽略 |
 
+入群自动放行默认关闭。需要启用时，在 `~/zylos/components/feishu/config.json`
+中配置 `groupAutoallow.enabled` 和由管理员维护的内部 `tenant_key` 列表：
+
+```json
+{
+  "groupAutoallow": {
+    "enabled": true,
+    "internalTenantKeys": ["<internal-tenant-key>"]
+  }
+}
+```
+
+只有已绑定的 owner 拉入机器人且成员租户全部匹配时，群才按 @机器人模式放行。
+混合群、非 owner 操作或成员信息不完整时，机器人保持未放行并私信 owner；
+事件摘要追加到组件数据目录 `group-autoallow.jsonl`。
+
 ## 自然语言 WorkIntake
 
 WorkIntake 默认关闭。请在 `~/zylos/components/feishu/config.json` 中开启，
