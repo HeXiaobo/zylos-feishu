@@ -198,10 +198,12 @@ const handleGroupAutoallow = createGroupAutoallowHandler({
     // Keep config mutation routed through the same atomic persistence layer.
     return saveConfig(next);
   },
-  notifyOwner: async ({ chatId, groupName, operatorId, internalCount, externalCount }) => {
-    if (!config.owner?.open_id) return;
-    const summary = `群机器人入群待确认：${groupName}\n群 ID：${chatId}\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`;
-    await sendMessage(config.owner.open_id, summary, 'open_id', 'text');
+  notifyOwner: async ({ chatId, groupName, operatorId, internalCount, externalCount, approved, ownerId, ownerIdType }) => {
+    if (!ownerId) return { success: false, message: 'owner_id_missing' };
+    const summary = approved
+      ? `群机器人已自动放行：${groupName}\n群 ID：${chatId}\n模式：仅 @机器人触发\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`
+      : `群机器人入群待确认：${groupName}\n群 ID：${chatId}\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`;
+    return sendMessage(ownerId, summary, ownerIdType, 'text');
   },
 });
 const connectionMode = config.connection_mode || 'websocket';
@@ -2834,9 +2836,7 @@ function startWebSocket(creds) {
         // Leave events are recorded for audit; access cleanup remains manual.
         if (getConfig().groupAutoallow?.enabled !== true) return;
         const body = data?.event || data;
-        try {
-          fs.appendFileSync(path.join(DATA_DIR, 'group-autoallow.jsonl'), `${JSON.stringify({ timestamp: new Date().toISOString(), event_id: data.event_id || data.header?.event_id || null, chat_id: body.chat_id || null, operator_id: body.operator_id?.open_id || null, result: 'bot_removed' })}\n`, { mode: 0o600 });
-        } catch (error) { console.error(`[feishu] group autoallow leave ledger failed: ${error.message}`); }
+        fs.appendFileSync(path.join(DATA_DIR, 'group-autoallow.jsonl'), `${JSON.stringify({ timestamp: new Date().toISOString(), event_id: data.event_id || data.header?.event_id || null, chat_id: body.chat_id || null, operator_id: body.operator_id?.open_id || null, result: 'bot_removed' })}\n`, { mode: 0o600 });
       },
       'im.message.receive_v1': async (data) => {
         try {
