@@ -89,7 +89,7 @@ test('show-owner directs an unconfigured install to the local binding command', 
   const result = runAdmin(home, 'show-owner');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /No owner bound/);
-  assert.match(result.stdout, /src\/admin\.js" bind-owner ou_xxx "Owner Name"/);
+  assert.match(result.stdout, /src\/admin\.js" set-owner <open_id>/);
   assert.doesNotMatch(result.stdout, /first private chat user will become owner/);
 });
 
@@ -102,7 +102,7 @@ test('post-upgrade prints the trusted local owner setup step when owner is unbou
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Owner setup is required before owner-only DM access/);
-  assert.match(result.stdout, /src\/admin\.js" bind-owner ou_xxx/);
+  assert.match(result.stdout, /src\/admin\.js" set-owner <open_id>/);
   assert.doesNotMatch(result.stdout, /first DM user becomes owner/i);
 });
 

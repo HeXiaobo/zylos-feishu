@@ -36,9 +36,9 @@ test('new install instructions let an operator bind owner before the first priva
     bound: true, user_id: '', open_id: openId, name: ''
   });
 
-  const accessUrl = new URL('../src/lib/work-intake-access.js', import.meta.url);
-  const { decideLegacyDmAccess } = await import(accessUrl.href);
-  assert.equal(decideLegacyDmAccess({ ownerBound: true, ownerMatched: true, policy: 'owner', allowFrom: [], userId: null, openId }).allowed, true);
+  const accessUrl = new URL('../src/lib/dm-policy.js', import.meta.url);
+  const { isDmAllowed } = await import(accessUrl.href);
+  assert.equal(isDmAllowed({ owner: persisted.owner, dmPolicy: 'owner' }, { openId }), true);
 });
 
 test('unbound owner policy rejects a stranger DM without writing owner', async () => {
@@ -46,11 +46,9 @@ test('unbound owner policy rejects a stranger DM without writing owner', async (
   assert.equal(run(INSTALL, [], home).status, 0);
   const configPath = path.join(home, 'zylos/components/feishu/config.json');
   const before = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  const accessUrl = new URL('../src/lib/work-intake-access.js', import.meta.url);
-  const { decideLegacyDmAccess } = await import(accessUrl.href);
-  const decision = decideLegacyDmAccess({ ownerBound: false, ownerMatched: false, policy: 'owner', allowFrom: [], userId: null, openId: 'ou_stranger' });
-  assert.equal(decision.allowed, false);
-  assert.equal(decision.reasonCode, 'ACCESS_OWNER_NOT_CONFIGURED');
+  const accessUrl = new URL('../src/lib/dm-policy.js', import.meta.url);
+  const { isDmAllowed } = await import(accessUrl.href);
+  assert.equal(isDmAllowed(before, { openId: 'ou_stranger' }), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')).owner, before.owner);
 });
 

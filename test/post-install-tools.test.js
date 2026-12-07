@@ -137,7 +137,7 @@ test('post-install.js honours the switch and needs no zylos-core when off', () =
   assert.match(result.stdout, /business tools not selected/);
   assert.doesNotMatch(result.stdout, /lark-cli not found/);
   assert.match(result.stdout, /Owner initialization \(required before owner-only DM access\)/);
-  assert.match(result.stdout, /src\/admin\.js" bind-owner ou_xxx/);
+  assert.match(result.stdout, /src\/admin\.js" set-owner <open_id>/);
   assert.doesNotMatch(result.stdout, /First private message to the bot will auto-bind/);
   const config = path.join(home, 'zylos', 'components', 'feishu', 'config.json');
   assert.ok(fs.existsSync(config), 'the messaging component is still set up');
