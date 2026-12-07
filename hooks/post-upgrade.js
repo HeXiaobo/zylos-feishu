@@ -117,7 +117,7 @@ if (fs.existsSync(configPath)) {
     if (config.dmPolicy === undefined) {
       // Pre-whitelist config (very old, no whitelist field at all).
       // Default to 'owner' — the most restrictive safe default.
-      // Owner binding handles bootstrap: first DM user becomes owner.
+      // Owner identity must be configured by a trusted local operator.
       config.dmPolicy = 'owner';
       migrated = true;
       migrations.push(`Added dmPolicy=${config.dmPolicy}`);
@@ -313,6 +313,12 @@ if (fs.existsSync(configPath)) {
       migrations.forEach(m => console.log('  - ' + m));
     } else {
       console.log('No config migrations needed.');
+    }
+
+    if (!config.owner?.bound) {
+      console.log('\nOwner setup is required before owner-only DM access:');
+      console.log(`  Run locally: node "${path.join(SKILL_DIR, 'src/admin.js')}" bind-owner ou_xxx "Owner Name"`);
+      console.log('  Replace ou_xxx with the trusted operator\'s Feishu open_id; do not use an unsolicited sender identity.');
     }
   } catch (err) {
     console.error('Config migration failed:', err.message);

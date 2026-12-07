@@ -332,7 +332,8 @@ ADM="node ~/zylos/.claude/skills/feishu/src/admin.js"
 
 # General
 $ADM show                                    # Show full config
-$ADM show-owner                              # Show current owner
+$ADM show-owner                              # Show current owner or local binding command
+$ADM bind-owner <open_id> [name]              # Bind trusted owner from this host (initial setup only)
 $ADM help                                    # Show all commands
 
 # DM Access Control
@@ -460,7 +461,14 @@ If your domain is behind Cloudflare proxy with Flexible SSL mode, Caddy's automa
 
 ## Owner
 
-First user to send a private message becomes the owner (primary partner).
+The owner (primary partner) must be bound by a trusted operator from the component host's local shell. An inbound DM never claims or changes owner identity. After install or upgrade, verify the intended operator's Feishu `open_id` from a trusted account directory, then run:
+
+```bash
+node ~/zylos/.claude/skills/feishu/src/admin.js bind-owner ou_xxx "Owner Name"
+```
+
+The command is initial setup only and refuses to replace an already bound owner. If the service is already running, restart it to load the new config. `show-owner` reports whether binding is complete.
+
 Owner always bypasses all access checks (DM and group) regardless of policy settings.
 
 Owner info stored in config.json:
@@ -468,7 +476,7 @@ Owner info stored in config.json:
 {
   "owner": {
     "bound": true,
-    "user_id": "xxx",
+    "user_id": "",
     "open_id": "ou_xxx",
     "name": "Howard"
   }

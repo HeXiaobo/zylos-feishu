@@ -27,7 +27,7 @@ zylos-feishu is a Zylos communication component that enables bidirectional messa
 |---------|-------------|----------|
 | Direct message receiving | Receive direct messages from authorized users | P0 |
 | Message sending | Send messages to specified users/groups via C4 | P0 |
-| Auto owner binding | First direct message user automatically becomes admin | P0 |
+| Trusted local owner binding | An operator binds the verified Feishu open_id from the host CLI | P0 |
 | User whitelist | Restrict usage to authorized users only | P0 |
 | Group @mention | Receive @bot messages in group chats | P1 |
 | Smart Groups | Receive all messages from designated groups | P1 |
@@ -820,29 +820,17 @@ FEISHU_APP_SECRET=xxx
 
 ## 6. Security
 
-### 6.1 Auto Owner Binding
+### 6.1 Trusted Owner Initialization
 
-**Design principle**: The first user to send a direct message automatically becomes the owner (admin).
+**Design principle**: Only a trusted operator with local access to the component host can configure the owner. Inbound messages never claim or replace owner identity.
 
-```
-User sends direct message
-      │
-      ▼
-┌─────────────────┐
-│ Check owner     │
-│ bound == false? │
-└────────┬────────┘
-         │
-    ┌────┴────┐
-    │         │
-  Unbound    Bound
-    │         │
-    ▼         ▼
-Bind as owner  Proceed with normal validation
-Save config
+After install or upgrade, verify the intended operator's Feishu `open_id` from a trusted account directory and run:
+
+```bash
+node ~/zylos/.claude/skills/feishu/src/admin.js bind-owner ou_xxx "Owner Name"
 ```
 
-**Recorded on binding**: user_id, open_id, name
+The command stores the `open_id` and optional display name, refuses to replace an existing owner, and sends no Feishu message.
 
 ### 6.2 User Validation Flow
 
@@ -1084,29 +1072,17 @@ FEISHU_APP_SECRET=xxx
 
 ## 6. Security
 
-### 6.1 Auto Owner Binding
+### 6.1 Trusted Owner Initialization
 
-**Design principle**: The first user to send a direct message automatically becomes the owner (admin).
+**Design principle**: Only a trusted operator with local access to the component host can configure the owner. Inbound messages never claim or replace owner identity.
 
-```
-User sends direct message
-      │
-      ▼
-┌─────────────────┐
-│ Check owner     │
-│ bound == false? │
-└────────┬────────┘
-         │
-    ┌────┴────┐
-    │         │
-  Unbound    Bound
-    │         │
-    ▼         ▼
-Bind as owner  Proceed with normal validation
-Save config
+After install or upgrade, verify the intended operator's Feishu `open_id` from a trusted account directory and run:
+
+```bash
+node ~/zylos/.claude/skills/feishu/src/admin.js bind-owner ou_xxx "Owner Name"
 ```
 
-**Recorded on binding**: user_id, open_id, name
+The command stores the `open_id` and optional display name, refuses to replace an existing owner, and sends no Feishu message.
 
 ### 6.2 User Validation Flow
 

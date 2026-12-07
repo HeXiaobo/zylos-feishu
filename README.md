@@ -31,7 +31,7 @@ an explicit request. A Git tag alone is not a published installation target.
 
 - **Talk through Feishu** — your AI agent speaks Feishu, both private chats and group conversations
 - **Explicit group activation** — group messages require @mention by default; trusted groups can opt into legacy smart mode
-- **Trusted owner setup** — owner identity is explicitly configured; inbound messages cannot claim admin
+- **Trusted owner setup** — bind the operator from the local admin CLI; inbound messages cannot claim admin
 - **Rich Feishu integration** — documents, spreadsheets, calendar — not just messaging
 
 ## Getting Started
@@ -46,7 +46,13 @@ Or use the CLI:
 zylos add HeXiaobo/zylos-feishu
 ```
 
-Zylos will guide you through the setup, including configuring your Feishu app credentials. Once installed, message your bot on Feishu — the first user to interact becomes the admin.
+Zylos will guide you through the setup, including configuring your Feishu app credentials. Before using owner-only access, bind the trusted operator from the host's local shell:
+
+```bash
+node ~/zylos/.claude/skills/feishu/src/admin.js bind-owner ou_xxx "Owner Name"
+```
+
+Replace `ou_xxx` with the intended operator's Feishu `open_id`, verified from a trusted account directory. The first person to message the bot never becomes owner automatically.
 
 ## Managing the Bot
 

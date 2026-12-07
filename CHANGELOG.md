@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Trusted owner initialization no longer depends on the first private message.** The local `admin.js bind-owner <open_id> [name]` command configures an unbound owner and refuses to replace an existing one. Install and upgrade hooks now print the required local setup step; README and SKILL instructions no longer direct users to claim owner through an inbound DM.
+
 ## [0.4.2] - 2026-11-21
 
 ### Fixed
