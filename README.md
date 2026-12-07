@@ -46,13 +46,7 @@ Or use the CLI:
 zylos add HeXiaobo/zylos-feishu
 ```
 
-Zylos will guide you through the setup, including configuring your Feishu app credentials. Before using owner-only access, bind the trusted operator from the host's local shell:
-
-```bash
-node ~/zylos/.claude/skills/feishu/src/admin.js bind-owner ou_xxx "Owner Name"
-```
-
-Replace `ou_xxx` with the intended operator's Feishu `open_id`, verified from a trusted account directory. The first person to message the bot never becomes owner automatically.
+Zylos will guide you through the setup, including configuring your Feishu app credentials. Before using owner-only access, bind the trusted operator from the host's local shell with `node ~/zylos/components/feishu/src/admin.js set-owner <open_id>`. Replace `<open_id>` with the operator's Feishu `open_id`. The first person to message the bot never becomes owner automatically.
 
 ## Managing the Bot
 

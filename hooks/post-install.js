@@ -175,6 +175,6 @@ if (chosenMode === 'webhook') {
 
 console.log('');
 console.log('Owner initialization (required before owner-only DM access):');
-console.log(`  Run locally: node "${path.join(SKILL_DIR, 'src/admin.js')}" bind-owner ou_xxx "Owner Name"`);
-console.log('  Replace ou_xxx with the trusted operator\'s Feishu open_id; do not use an unsolicited sender identity.');
+console.log(`  Run locally: node "${path.join(SKILL_DIR, 'src/admin.js')}" set-owner <open_id>`);
+console.log('  Replace <open_id> with the trusted operator\'s Feishu open_id.');
 console.log('========================================');

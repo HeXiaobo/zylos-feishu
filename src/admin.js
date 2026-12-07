@@ -310,8 +310,33 @@ const commands = {
       console.log(`  open_id: ${owner.open_id || '(not set)'}`);
     } else {
       console.log('No owner bound. Bind the trusted operator from this host with:');
-      console.log(`  node "${ADMIN_PATH}" bind-owner ou_xxx "Owner Name"`);
+      console.log(`  node "${ADMIN_PATH}" set-owner <open_id>`);
     }
+  },
+
+  'set-owner': (openId, ...options) => {
+    const normalizedOpenId = String(openId || '').trim();
+    const force = options.includes('--force');
+    if (!/^ou_[A-Za-z0-9_-]{1,252}$/.test(normalizedOpenId) || options.some(option => option !== '--force')) {
+      console.error('Usage: admin.js set-owner <open_id> [--force] (open_id must start with ou_)');
+      process.exit(1);
+    }
+    const config = loadConfig();
+    if (config.owner?.bound && !force) {
+      console.error(`Owner already bound: ${config.owner.open_id || '(open_id unavailable)'}`);
+      console.error('Pass --force to replace the owner.');
+      process.exit(1);
+    }
+    config.owner = {
+      ...(config.owner || {}),
+      bound: true,
+      user_id: '',
+      open_id: normalizedOpenId,
+      name: '',
+    };
+    saveConfigOrExit(config);
+    console.log(`Owner bound to ${normalizedOpenId}.`);
+    console.log('If the Feishu service is already running, restart it to load the new owner.');
   },
 
   'bind-owner': (openId, ...nameParts) => {
@@ -407,6 +432,7 @@ Commands:
   disable-whitelist                   → set-dm-policy open
 
   show-owner                          Show current owner or local binding command
+  set-owner <open_id> [--force]       Bind or explicitly replace the owner
   bind-owner <open_id> [name]         Bind trusted owner from this host (initial setup only)
 
   Message Settings:
