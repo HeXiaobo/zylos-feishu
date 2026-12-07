@@ -1,6 +1,6 @@
 ---
 name: feishu
-version: 0.3.8
+version: 0.4.2
 description: >-
   Feishu (飞书, China) communication channel. WebSocket and webhook modes.
   Use when: (1) replying to Feishu messages (DM or group @mentions),
@@ -600,3 +600,12 @@ pm2 status zylos-feishu
 pm2 logs zylos-feishu
 pm2 restart zylos-feishu
 ```
+
+## Session group proactive-send note
+
+For a proactive send (not a reply), use `<chat_id>|type:p2p` for a private chat
+and `<chat_id>|type:group` for a group. The type tells a multi-session Core which
+conversation the message belongs to. The message is still sent as a plain
+message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
+still works (see [Session Groups](#session-groups-multi-session-core)).
+To reply, use the `reply via` path exactly as given.

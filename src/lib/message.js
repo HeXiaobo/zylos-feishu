@@ -12,6 +12,19 @@ import { getCredentials, getProxyConfig } from './config.js';
 /**
  * Get fresh access token for direct API calls
  */
+/**
+ * Preserve actionable Feishu API codes and messages from transport failures.
+ */
+export function sendFailureResult(err) {
+  const data = err?.response?.data;
+  if (data && typeof data === 'object' && (data.code !== undefined || data.msg)) {
+    const result = { success: false, message: data.msg || err.message };
+    if (data.code !== undefined) result.code = data.code;
+    return result;
+  }
+  return { success: false, message: err?.message };
+}
+
 async function getAccessToken() {
   const creds = getCredentials();
   const proxy = getProxyConfig();
@@ -84,7 +97,7 @@ export async function sendMessage(
       };
     }
   } catch (err) {
-    return { success: false, message: err.message };
+    return sendFailureResult(err);
   }
 }
 
@@ -108,6 +121,7 @@ export async function replyToMessage(messageId, content, msgType = 'text', optio
       content: messageContent,
     };
     if (typeof options.uuid === 'string' && options.uuid !== '') data.uuid = options.uuid;
+    if (options.replyInThread === true) data.reply_in_thread = true;
     const res = await client.im.message.reply({
       path: { message_id: messageId },
       data,
@@ -127,7 +141,7 @@ export async function replyToMessage(messageId, content, msgType = 'text', optio
       };
     }
   } catch (err) {
-    return { success: false, message: err.message };
+    return sendFailureResult(err);
   }
 }
 
@@ -509,7 +523,7 @@ export async function sendMarkdownCard(receiveId, text, receiveIdType = 'chat_id
 /**
  * Reply to a message with a markdown card.
  */
-export async function replyMarkdownCard(messageId, text) {
+export async function replyMarkdownCard(messageId, text, { replyInThread = false } = {}) {
   const client = getClient();
   const card = buildMarkdownCard(text);
 
@@ -519,6 +533,7 @@ export async function replyMarkdownCard(messageId, text) {
       data: {
         msg_type: 'interactive',
         content: JSON.stringify(card),
+        ...(replyInThread ? { reply_in_thread: true } : {}),
       },
     });
 

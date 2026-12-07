@@ -143,7 +143,7 @@ function writeManifestFile(manifestPath, manifest, { receipt = 'publish' } = {})
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
 }
 
-function globalV2Manifest({ headSha = git(ROOT, 'rev-parse', 'HEAD'), version = '0.3.8', ...overrides } = {}) {
+function globalV2Manifest({ headSha = git(ROOT, 'rev-parse', 'HEAD'), version = '0.4.2', ...overrides } = {}) {
   return {
     schema: 'zylos.release-manifest/v2',
     releaseId: 'ZYL-TEST-V2-FEISHU',
@@ -306,10 +306,10 @@ function pullRequestMergeFixture() {
   return { root, eventPath, baseSha, baseTipSha, headSha, mergeSha };
 }
 
-test('repository release metadata is aligned at the release 0.3.8 baseline', () => {
+test('repository release metadata is aligned at the release 0.4.2 candidate', () => {
   const result = validateReleaseMetadata(ROOT);
   assert.deepEqual(result.failures, []);
-  assert.equal(result.packageVersion, '0.3.8');
+  assert.equal(result.packageVersion, '0.4.2');
 });
 
 test('classifies protected, release, and feature branches', () => {
@@ -762,7 +762,7 @@ test('global v2 accepts legitimate GitHub repository URL forms', () => {
         manifestPath,
         headSha,
         packageName: 'zylos-feishu',
-        packageVersion: '0.3.8',
+        packageVersion: '0.4.2',
       });
       assert.deepEqual(result.failures, [], `${repo}: ${result.failures.join('; ')}`);
     }

@@ -28,7 +28,7 @@
 import { chooseReplyTarget } from './reply-target.js';
 
 export async function sendThreadAware(
-  { chatId, text, chatType, rootId, parentId, messageId, uuid } = {},
+  { chatId, text, chatType, rootId, parentId, messageId, threadId, uuid } = {},
   { replyToMessage, sendMessage } = {},
 ) {
   const replyTarget = chooseReplyTarget({
@@ -36,10 +36,13 @@ export async function sendThreadAware(
     root: rootId,
     parent: parentId,
     msg: messageId,
+    thread: threadId,
   });
   if (replyTarget) {
     try {
-      const replyResult = await replyToMessage(replyTarget, text, 'text', { uuid });
+      const replyOptions = { replyInThread: Boolean(threadId) };
+      if (typeof uuid === 'string' && uuid !== '') replyOptions.uuid = uuid;
+      const replyResult = await replyToMessage(replyTarget, text, 'text', replyOptions);
       if (replyResult && replyResult.success) return true;
     } catch {
       // fall through to the base send below
