@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Add opt-in, default-disabled bot-added group admission for owner-added groups whose members all match configured internal tenant keys. Other or unverifiable groups remain unapproved and are audited for owner review.
+
 ## [0.3.8] - 2026-09-10
 
 ### Fixed

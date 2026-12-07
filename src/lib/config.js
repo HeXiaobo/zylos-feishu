@@ -49,6 +49,8 @@ export const DEFAULT_CONFIG = {
   // Format: { "oc_xxx": { name, mode, requireMention, allowFrom, historyLimit } }
   // mode: "mention" (respond to @mentions) or "smart" (receive all messages)
   groups: {},
+  // Bot-added group auto-allow is opt-in and disabled by default.
+  groupAutoallow: { enabled: false, internalTenantKeys: [] },
   // Legacy fields (kept for backward compatibility, migrated to groups on upgrade)
   // group_whitelist: { enabled: true },
   // allowed_groups: [],
@@ -91,6 +93,10 @@ export function loadConfig() {
         workIntake: {
           ...DEFAULT_CONFIG.workIntake,
           ...(parsed.workIntake || {}),
+        },
+        groupAutoallow: {
+          ...DEFAULT_CONFIG.groupAutoallow,
+          ...(parsed.groupAutoallow || {}),
         },
       };
       // Runtime backward-compat: derive groupPolicy from legacy group_whitelist,

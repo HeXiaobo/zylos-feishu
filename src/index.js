@@ -27,6 +27,7 @@ dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
 
 import {
   getConfig,
+  saveConfig,
   getStreamProcessDisplay,
   watchConfig,
   DATA_DIR,
@@ -51,7 +52,8 @@ import {
   getInteractiveCardContent,
 } from './lib/message.js';
 import { getUserInfo } from './lib/contact.js';
-import { listChatMembers } from './lib/chat.js';
+import { listChatMembers, getChatInfo } from './lib/chat.js';
+import { createGroupAutoallowHandler } from './lib/group-autoallow.js';
 import { sendThreadAware } from './lib/reply-send.js';
 import { extractInteractiveImageKeys, extractInteractiveText } from './lib/card-text.js';
 import { renderMergeForward, itemsFromResponse } from './lib/merge-forward.js';
@@ -187,6 +189,21 @@ let smartSilentMarkers = null;
 
 // Initialize
 let config = getConfig();
+const handleGroupAutoallow = createGroupAutoallowHandler({
+  config: getConfig,
+  dataDir: DATA_DIR,
+  getChat: getChatInfo,
+  getMembers: listChatMembers,
+  saveConfig: (next) => {
+    // Keep config mutation routed through the same atomic persistence layer.
+    return saveConfig(next);
+  },
+  notifyOwner: async ({ chatId, groupName, operatorId, internalCount, externalCount }) => {
+    if (!config.owner?.open_id) return;
+    const summary = `群机器人入群待确认：${groupName}\n群 ID：${chatId}\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`;
+    await sendMessage(config.owner.open_id, summary, 'open_id', 'text');
+  },
+});
 const connectionMode = config.connection_mode || 'websocket';
 const INTERNAL_SECRET = crypto.randomUUID();
 const taskV2Enabled = isTaskV2Enabled(process.env);
@@ -2810,6 +2827,17 @@ function startWebSocket(creds) {
 
   wsClient.start({
     eventDispatcher: new Lark.EventDispatcher({}).register({
+      'im.chat.member.bot.added_v1': async (data) => {
+        await handleGroupAutoallow(data, data.event_id || data.header?.event_id || null);
+      },
+      'im.chat.member.bot.deleted_v1': async (data) => {
+        // Leave events are recorded for audit; access cleanup remains manual.
+        if (getConfig().groupAutoallow?.enabled !== true) return;
+        const body = data?.event || data;
+        try {
+          fs.appendFileSync(path.join(DATA_DIR, 'group-autoallow.jsonl'), `${JSON.stringify({ timestamp: new Date().toISOString(), event_id: data.event_id || data.header?.event_id || null, chat_id: body.chat_id || null, operator_id: body.operator_id?.open_id || null, result: 'bot_removed' })}\n`, { mode: 0o600 });
+        } catch (error) { console.error(`[feishu] group autoallow leave ledger failed: ${error.message}`); }
+      },
       'im.message.receive_v1': async (data) => {
         try {
           await ingestInboundMessage(
@@ -2897,6 +2925,23 @@ function startWebhook(creds) {
         console.error(`[feishu] Task comment inbox write failed: ${error.message}`);
         return res.status(503).json({ error: 'Task comment intake unavailable' });
       }
+    }
+    if (eventType === 'im.chat.member.bot.added_v1') {
+      try {
+        await handleGroupAutoallow(event, event.header?.event_id || null);
+        return res.status(200).json({ code: 0 });
+      } catch (error) {
+        console.error(`[feishu] Group autoallow event failed: ${error.message}`);
+        return res.status(503).json({ error: 'Group autoallow unavailable' });
+      }
+    }
+    if (eventType === 'im.chat.member.bot.deleted_v1') {
+      if (getConfig().groupAutoallow?.enabled !== true) return res.status(200).json({ code: 0 });
+      try {
+        const body = event.event || {};
+        fs.appendFileSync(path.join(DATA_DIR, 'group-autoallow.jsonl'), `${JSON.stringify({ timestamp: new Date().toISOString(), event_id: event.header?.event_id || null, chat_id: body.chat_id || null, operator_id: body.operator_id?.open_id || null, result: 'bot_removed' })}\n`, { mode: 0o600 });
+        return res.status(200).json({ code: 0 });
+      } catch { return res.status(503).json({ error: 'Group autoallow ledger unavailable' }); }
     }
     if (eventType === 'im.message.receive_v1') {
       if (!event.event?.message || !event.event?.sender) {
