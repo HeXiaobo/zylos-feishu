@@ -49,7 +49,12 @@ test('forwards changed Base fields with value digests and success receipt', asyn
   const forwarded = JSON.parse(request.options.body);
   assert.equal(forwarded.schema, '2.0');
   assert.equal(forwarded.header.event_type, baseType);
+  assert.equal(forwarded.header.app_id, '<app_id_not_forwarded>');
+  assert.equal(forwarded.header.token, '<verification_token_not_forwarded>');
+  assert.equal(forwarded.header.tenant_key, '<tenant_key_not_forwarded>');
   assert.equal(forwarded.event.file_token, 'fixture-file');
+  assert.equal(request.options.body.includes('"field_value":1'), false);
+  assert.equal(request.options.body.includes('"field_value":2'), false);
   assert.match(forwarded.event.action_list[0].before_value[0].field_value, /^sha1:[a-f0-9]{16}$/);
   assert.match(forwarded.event.action_list[0].after_value[0].field_value, /^sha1:[a-f0-9]{16}$/);
   assert.equal(request.options.headers.Authorization, 'Bearer fixture-key');
@@ -57,7 +62,8 @@ test('forwards changed Base fields with value digests and success receipt', asyn
 
 test('forwards Base record events through the same change-events receiver', async () => {
   let body;
-  const baseEvent = { app_id: 'cli_fixture', event_id: 'base-1', table_id: 'tbl-fixture',
+  const baseEvent = { app_id: 'cli_fixture', event_id: 'base-1', create_time: '1730000000',
+    file_token: 'fixture-base', table_id: 'tbl-fixture',
     action_list: [{ record_id: 'rec-fixture', action: 'record_edited',
       before_value: [{ field_id: 'fld-status', field_value: 'old' }],
       after_value: [{ field_id: 'fld-status', field_value: 'new' }] }] };
