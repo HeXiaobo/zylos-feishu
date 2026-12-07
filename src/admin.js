@@ -6,7 +6,14 @@
  * Usage: node admin.js <command> [args]
  */
 
+import { fileURLToPath } from 'node:url';
 import { loadConfig, saveConfig } from './lib/config.js';
+import { redact } from './lib/redact.js';
+
+// `show` prints the whole config: mask secret fields (bot.encrypt_key,
+// bot.verification_token, ...) but keep everything else complete.
+const SHOW_LIMITS = { maxDepth: Infinity, maxItems: Infinity, maxNodes: Infinity };
+const ADMIN_PATH = fileURLToPath(import.meta.url);
 
 // ============================================================
 // Helper: get the groups map (new format) or derive from legacy
@@ -28,7 +35,7 @@ function saveConfigOrExit(config) {
 const commands = {
   'show': () => {
     const config = loadConfig();
-    console.log(JSON.stringify(config, null, 2));
+    console.log(JSON.stringify(redact(config, SHOW_LIMITS), null, 2));
   },
 
   'list-groups': () => {
@@ -299,11 +306,64 @@ const commands = {
     const owner = config.owner || {};
     if (owner.bound) {
       console.log(`Owner: ${owner.name || 'unknown'}`);
-      console.log(`  user_id: ${owner.user_id}`);
-      console.log(`  open_id: ${owner.open_id}`);
+      console.log(`  user_id: ${owner.user_id || '(not set)'}`);
+      console.log(`  open_id: ${owner.open_id || '(not set)'}`);
     } else {
-      console.log('No owner bound (first private chat user will become owner)');
+      console.log('No owner bound. Bind the trusted operator from this host with:');
+      console.log(`  node "${ADMIN_PATH}" set-owner <open_id>`);
     }
+  },
+
+  'set-owner': (openId, ...options) => {
+    const normalizedOpenId = String(openId || '').trim();
+    const force = options.includes('--force');
+    if (!/^ou_[A-Za-z0-9_-]{1,252}$/.test(normalizedOpenId) || options.some(option => option !== '--force')) {
+      console.error('Usage: admin.js set-owner <open_id> [--force] (open_id must start with ou_)');
+      process.exit(1);
+    }
+    const config = loadConfig();
+    if (config.owner?.bound && !force) {
+      console.error(`Owner already bound: ${config.owner.open_id || '(open_id unavailable)'}`);
+      console.error('Pass --force to replace the owner.');
+      process.exit(1);
+    }
+    config.owner = {
+      ...(config.owner || {}),
+      bound: true,
+      user_id: '',
+      open_id: normalizedOpenId,
+      name: '',
+    };
+    saveConfigOrExit(config);
+    console.log(`Owner bound to ${normalizedOpenId}.`);
+    console.log('If the Feishu service is already running, restart it to load the new owner.');
+  },
+
+  'bind-owner': (openId, ...nameParts) => {
+    const normalizedOpenId = String(openId || '').trim();
+    const name = nameParts.join(' ').trim();
+    if (!/^ou_[A-Za-z0-9_-]{1,252}$/.test(normalizedOpenId) || name.length > 128) {
+      console.error('Usage: admin.js bind-owner <Feishu_open_id> [name]');
+      process.exit(1);
+    }
+
+    const config = loadConfig();
+    if (config.owner?.bound) {
+      console.error('Owner is already bound; refusing to replace it.');
+      process.exit(1);
+    }
+
+    config.owner = {
+      ...(config.owner || {}),
+      bound: true,
+      user_id: '',
+      open_id: normalizedOpenId,
+      name,
+    };
+    saveConfigOrExit(config);
+    console.log(`Owner bound to ${normalizedOpenId}${name ? ` (${name})` : ''}.`);
+    console.log('This command only changes local configuration; it does not send a Feishu message.');
+    console.log('If the Feishu service is already running, restart it to load the new owner.');
   },
 
   'set-markdown-card': (value) => {
@@ -371,7 +431,9 @@ Commands:
   enable-whitelist                    → set-dm-policy allowlist
   disable-whitelist                   → set-dm-policy open
 
-  show-owner                          Show current owner
+  show-owner                          Show current owner or local binding command
+  set-owner <open_id> [--force]       Bind or explicitly replace the owner
+  bind-owner <open_id> [name]         Bind trusted owner from this host (initial setup only)
 
   Message Settings:
   set-markdown-card <on|off>          Toggle markdown card rendering

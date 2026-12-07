@@ -1,6 +1,6 @@
 ---
 name: feishu
-version: 0.3.8
+version: 0.4.2
 description: >-
   Feishu (飞书, China) communication channel. WebSocket and webhook modes.
   Use when: (1) replying to Feishu messages (DM or group @mentions),
@@ -332,7 +332,8 @@ ADM="node ~/zylos/.claude/skills/feishu/src/admin.js"
 
 # General
 $ADM show                                    # Show full config
-$ADM show-owner                              # Show current owner
+$ADM show-owner                              # Show current owner or local binding command
+$ADM set-owner <open_id> [--force]             # Bind or explicitly replace the owner
 $ADM help                                    # Show all commands
 
 # DM Access Control
@@ -460,7 +461,8 @@ If your domain is behind Cloudflare proxy with Flexible SSL mode, Caddy's automa
 
 ## Owner
 
-First user to send a private message becomes the owner (primary partner).
+The owner (primary partner) must be bound by a trusted operator from the component host's local shell. An inbound DM never claims or changes owner identity. After install or upgrade, verify the intended operator's Feishu `open_id` from a trusted account directory, then run `node ~/zylos/components/feishu/src/admin.js set-owner <open_id>`. The command refuses to replace an already bound owner unless you pass `--force`. If the service is already running, restart it to load the new config. `show-owner` reports whether binding is complete.
+
 Owner always bypasses all access checks (DM and group) regardless of policy settings.
 
 Owner info stored in config.json:
@@ -468,7 +470,7 @@ Owner info stored in config.json:
 {
   "owner": {
     "bound": true,
-    "user_id": "xxx",
+    "user_id": "",
     "open_id": "ou_xxx",
     "name": "Howard"
   }
@@ -600,3 +602,12 @@ pm2 status zylos-feishu
 pm2 logs zylos-feishu
 pm2 restart zylos-feishu
 ```
+
+## Session group proactive-send note
+
+For a proactive send (not a reply), use `<chat_id>|type:p2p` for a private chat
+and `<chat_id>|type:group` for a group. The type tells a multi-session Core which
+conversation the message belongs to. The message is still sent as a plain
+message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
+still works (see [Session Groups](#session-groups-multi-session-core)).
+To reply, use the `reply via` path exactly as given.

@@ -27,7 +27,7 @@ zylos-feishu is a Zylos communication component that enables bidirectional messa
 |---------|-------------|----------|
 | Direct message receiving | Receive direct messages from authorized users | P0 |
 | Message sending | Send messages to specified users/groups via C4 | P0 |
-| Auto owner binding | First direct message user automatically becomes admin | P0 |
+| Trusted local owner binding | An operator binds the verified Feishu open_id from the host CLI | P0 |
 | User whitelist | Restrict usage to authorized users only | P0 |
 | Group @mention | Receive @bot messages in group chats | P1 |
 | Smart Groups | Receive all messages from designated groups | P1 |
@@ -820,29 +820,269 @@ FEISHU_APP_SECRET=xxx
 
 ## 6. Security
 
-### 6.1 Auto Owner Binding
+### 6.1 Trusted Owner Initialization
 
-**Design principle**: The first user to send a direct message automatically becomes the owner (admin).
+**Design principle**: Only a trusted operator with local access to the component host can configure the owner. Inbound messages never claim or replace owner identity.
+
+After install or upgrade, verify the intended operator's Feishu `open_id` from a trusted account directory and run:
+
+```bash
+node ~/zylos/.claude/skills/feishu/src/admin.js bind-owner ou_xxx "Owner Name"
+```
+
+The command stores the `open_id` and optional display name, refuses to replace an existing owner, and sends no Feishu message.
+
+### 6.2 User Validation Flow
 
 ```
-User sends direct message
+User sends message
       │
       ▼
 ┌─────────────────┐
-│ Check owner     │
-│ bound == false? │
+│ Is owner?       │ → Yes → Allow
 └────────┬────────┘
-         │
-    ┌────┴────┐
-    │         │
-  Unbound    Bound
-    │         │
-    ▼         ▼
-Bind as owner  Proceed with normal validation
-Save config
+         │ No
+         ▼
+┌─────────────────┐
+│ Whitelist off?  │ → Yes → Allow
+└────────┬────────┘
+         │ No (whitelist enabled)
+         ▼
+┌─────────────────┐
+│ On whitelist?   │ → Yes → Allow
+└────────┬────────┘
+         │ No
+         ▼
+       Ignore message
 ```
 
-**Recorded on binding**: user_id, open_id, name
+### 6.3 Group Permissions
+
+| Group Type | @mention response | Receive all messages | Permission required |
+|------------|:-----------------:|:--------------------:|---------------------|
+| smart_groups | Y | Y | None |
+| allowed_groups | Y | N | Whitelist or Owner |
+| Other groups | Owner only | N | Owner only |
+
+---
+
+## 7. Differences from Telegram Component
+
+| Aspect | zylos-telegram | zylos-feishu |
+|--------|---------------|------------|
+| Protocol | Telegram Bot API (long polling) | Feishu WebSocket (HTTP POST) |
+| Entry point | bot.js (Telegraf) | index.js (Express) |
+| Authentication | Bot Token | App ID + Secret -> tenant_access_token |
+| Message encryption | None | AES-256-CBC (optional) |
+| Owner identifier | chat_id + username | user_id + open_id |
+| Whitelist structure | chat_ids[] + usernames[] | private_users[] + group_users[] |
+| CLI tool | None | cli.js (documents/spreadsheets/calendar/groups) |
+| Additional features | None | Spreadsheet read/write, document access, calendar queries |
+
+---
+
+## 8. Service Management
+
+### 8.1 PM2 Configuration
+
+```javascript
+// ecosystem.config.cjs
+const path = require('path');
+const os = require('os');
+
+module.exports = {
+  apps: [{
+    name: 'zylos-feishu',
+    script: 'src/index.js',
+    cwd: path.join(os.homedir(), 'zylos/.claude/skills/feishu'),
+    env: { NODE_ENV: 'production' }
+  }]
+};
+```
+
+### 8.2 Service Commands
+
+```bash
+pm2 start ~/zylos/.claude/skills/feishu/ecosystem.config.cjs
+pm2 stop zylos-feishu
+pm2 restart zylos-feishu
+pm2 logs zylos-feishu
+```
+
+---
+
+## 9. Lifecycle Management (v2 Hooks)
+
+### 9.1 Install/Uninstall Flow
+
+```bash
+# Install
+zylos install feishu
+# 1. git clone to ~/zylos/.claude/skills/feishu
+# 2. npm install
+# 3. Create data_dir
+# 4. Register PM2 service
+# 5. Execute post-install hook
+
+# Upgrade
+zylos upgrade feishu
+# 1. pre-upgrade hook (backup config)
+# 2. git pull
+# 3. npm install
+# 4. post-upgrade hook (config migration)
+# 5. PM2 restart service
+
+# Uninstall
+zylos uninstall feishu [--purge]
+# 1. Remove PM2 service
+# 2. Delete skill directory
+# 3. --purge: delete data directory
+```
+
+---
+
+## 10. Acceptance Criteria
+
+- [ ] `zylos install feishu` completes installation on a fresh environment
+- [ ] `node send.js <chat_id> <message>` sends messages correctly
+- [ ] Direct messages are correctly forwarded to c4-receive
+- [ ] Group @mentions include context and are forwarded to c4-receive
+- [ ] Images are downloaded and their paths are passed through
+- [ ] Auto owner binding flow works correctly
+- [ ] Owner can @bot in any group to trigger a response
+- [ ] admin.js correctly manages configuration
+- [ ] `zylos upgrade feishu` preserves user config and performs migration
+- [ ] `zylos uninstall feishu` cleans up correctly
+
+---
+
+## Appendix
+
+### A. Dependencies
+
+```json
+{
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.0.0",
+    "axios": "^1.6.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.18.2",
+    "form-data": "^4.0.0"
+  }
+}
+```
+
+### B. References
+
+- [Feishu Open Platform Documentation](https://open.feishu.cn/document/)
+- [Feishu/Lark Node SDK](https://github.com/larksuite/node-sdk)
+- [zylos-telegram DESIGN.md](../zylos-telegram/DESIGN.md)
+
+---
+
+*End of document*
+
+## Group context cursor behavior (v0.4.2 line)
+
+**Group context window** (`src/lib/group-context.js`): the context of a handled
+group message is the in-memory history of that chat in chronological order,
+without the message itself, starting after the group cursor and capped at
+`historyLimit` / `context_messages`. The cursor (`group-cursors.json`) is the id
+of the last group message Core confirmed: it is moved by `markCursorDelivered`,
+which is passed to `sendToC4` as `onSuccess` and to the reject callback as
+`onStored`, and runs at most once per message. TRY_LATER / MAYBE_LOST, a throw
+before sending, or a crash before Core answers leave the cursor where it was, so
+the next handled message still carries the undelivered one as context. A
+confirmation for a message that is older than the current cursor (two
+@mentions in one chat finishing out of order) does not move the cursor back. A
+cursor that is no longer in memory means no lower bound (last N messages).
+
+
+---
+
+## 5. Configuration
+
+### 5.1 config.json Structure
+
+```json
+{
+  "enabled": true,
+  "webhook_port": 3457,
+
+  "bot": {
+    "encrypt_key": ""
+  },
+
+  "owner": {
+    "bound": false,
+    "user_id": "",
+    "open_id": "",
+    "name": ""
+  },
+
+  "whitelist": {
+    "enabled": false,
+    "private_users": [],
+    "group_users": []
+  },
+
+  "allowed_groups": [],
+  "smart_groups": [],
+
+  "proxy": {
+    "enabled": false,
+    "host": "",
+    "port": 0
+  },
+
+  "message": {
+    "context_messages": 10
+  }
+}
+```
+
+### 5.2 Configuration Reference
+
+| Field | Type | Description |
+|-------|------|-------------|
+| enabled | boolean | Component enable/disable toggle |
+| webhook_port | number | Webhook listening port |
+| bot.encrypt_key | string | Feishu event encryption key (optional) |
+| owner.bound | boolean | Whether an owner has been bound |
+| owner.user_id | string | Owner's user_id |
+| owner.open_id | string | Owner's open_id |
+| owner.name | string | Owner's display name |
+| whitelist.enabled | boolean | Whitelist enable/disable toggle |
+| whitelist.private_users | string[] | Whitelisted users for direct messages |
+| whitelist.group_users | string[] | Whitelisted users for group chats |
+| allowed_groups | object[] | Groups where @mention is allowed |
+| smart_groups | object[] | Groups where all messages are monitored |
+| proxy.enabled | boolean | Proxy enable/disable toggle |
+| message.context_messages | number | Number of group context messages to include |
+
+### 5.3 Environment Variables (~/zylos/.env)
+
+```bash
+# Feishu App credentials (required)
+FEISHU_APP_ID=cli_xxx
+FEISHU_APP_SECRET=xxx
+```
+
+---
+
+## 6. Security
+
+### 6.1 Trusted Owner Initialization
+
+**Design principle**: Only a trusted operator with local access to the component host can configure the owner. Inbound messages never claim or replace owner identity.
+
+After install or upgrade, verify the intended operator's Feishu `open_id` from a trusted account directory and run:
+
+```bash
+node ~/zylos/.claude/skills/feishu/src/admin.js bind-owner ou_xxx "Owner Name"
+```
+
+The command stores the `open_id` and optional display name, refuses to replace an existing owner, and sends no Feishu message.
 
 ### 6.2 User Validation Flow
 

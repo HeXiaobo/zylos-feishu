@@ -22,12 +22,14 @@
  * @returns {string|null} The message id to reply to, or null for a base send.
  */
 export function chooseReplyTarget({ type, thread, root, parent, msg } = {}, { isFirstChunk = true, quoteDirectMessage = false } = {}) {
-  if (type === 'p2p' && quoteDirectMessage) return msg || null;
-  // Without the explicit DM opt-in, only groups use reply-to.
+  if (type === 'p2p') {
+    // Topic DMs must reply into the topic; ordinary DMs use the exact trigger
+    // only when the caller explicitly requests an inline quote.
+    if (thread) return parent || root || null;
+    return quoteDirectMessage ? (msg || null) : null;
+  }
   if (type !== 'group' && type !== 'topic_group') return null;
-  // A topic/thread root: keep every chunk inside the thread.
   if (thread || root) return parent || root || msg || null;
-  // An @mention reply: only the first chunk quotes the triggering message.
   if (isFirstChunk && msg) return msg;
   return null;
 }

@@ -10,20 +10,31 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import crypto from 'crypto';
-import { execFile } from 'child_process';
+import { execFile } from 'node:child_process';
 import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
+// zylos-lab-safe-logger: never print request bodies/headers (app_secret).
+// Kept as the canonical lab logger module; since upstream 0.4.0 the SDK clients
+// below use src/lib/redact.js's createRedactingLogger(), which redacts the same
+// values and more (token shapes, Authorization headers), so safeLogger is no
+// longer wired into a client. The file stays byte-identical to zylos-core's
+// cli/lib/runtime/feishu-safe-logger.js so lab.mjs can still verify it.
 
 // Reject library imports before loading credentials or initializing runtime state.
 // Tests and scripts must import pure modules from src/lib/ instead.
 if (!process.argv[1] || import.meta.url !== pathToFileURL(path.resolve(process.argv[1])).href) {
-  throw new Error('src/index.js is a service entry point; execute it directly and import src/lib/* for library use.');
+  throw new Error('src/index.js is a service entry point; execute it directly and import library modules from src/lib.');
 }
 
 // Load .env from ~/zylos/.env (absolute path, not cwd-dependent)
 dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
+// zylos-lab-mention-patch: @everyone is not a mention of this bot.
+// Upstream 0.4.0 also exports an isBotMentioned() from ./lib/bot-identity.js,
+// but that one counts `@_all` as a mention of the bot; the lab patch keeps the
+// stricter policy module as the single call site (see feishu-group-policy.js).
+import { isBotMentioned } from './lib/feishu-group-policy.js';
 
 import {
   getConfig,
@@ -173,6 +184,24 @@ if (process.env.C4_WORK_INTAKE_CAPABILITY_SECRET) {
 let botOpenId = '';
 let botAppId = '';
 let botAppName = '';
+import { createCardActionHandler } from './lib/card-action.js';
+// 3ai-dedupe: one claim per message id, shared with the feishu-recovery poller.
+import { loadClaimStore } from './lib/dedupe-claim-loader.js';
+// 3ai-recovery: body parsing and DM rules live in lib/ so the recovery poller
+// applies the same ones instead of keeping its own copies.
+import { extractPostText } from './lib/message-text.js';
+// 3ai-forward-media: display text for im.message.get items lives in lib/ so the
+// merge-forward resource-id rule is unit-testable (see the module's docblock).
+import { parseMessageItemText } from './lib/message-item-text.js';
+import { c4ReceiveSupportsOption } from './lib/c4.js';
+import { sessionGroupFromEndpoint, recordChatType } from './lib/session-group.js';
+import { buildEndpoint } from './lib/endpoint.js';
+import { selectContextWindow, isBehindCursor, createCursorMarker } from './lib/group-context.js';
+import { installConsoleRedaction, registerSecrets, createRedactingLogger } from './lib/redact.js';
+// Keep credentials out of the PM2 logs, whatever logs them (src/lib/redact.js).
+installConsoleRedaction();
+import { getBotInfo } from './lib/client.js';
+import { createBotIdentity, botIdentityConfigUpdate } from './lib/bot-identity.js';
 
 // WSClient instance for graceful shutdown (websocket mode only)
 let wsClient = null;
@@ -214,6 +243,7 @@ const INTERNAL_SECRET = crypto.randomUUID();
 const taskV2Enabled = isTaskV2Enabled(process.env);
 const replyRefactorV1Enabled = replyRefactorEnabled(process.env);
 const LEGACY_INBOUND_MAX_ATTEMPTS = 5;
+registerSecrets(INTERNAL_SECRET, getCredentials().app_secret, config.bot?.encrypt_key, config.bot?.verification_token);
 // Persist token to file so send.js (spawned by C4 in a separate process tree) can read it
 const TOKEN_FILE = path.join(DATA_DIR, '.internal-token');
 try {
@@ -257,6 +287,59 @@ const workIntakeConfirmationRetryInterval = setInterval(() => {
 const CURSORS_PATH = path.join(DATA_DIR, 'group-cursors.json');
 const USER_CACHE_PATH = path.join(DATA_DIR, 'user-cache.json');
 
+// ============================================================
+// Message deduplication (shared by websocket and webhook modes)
+// ============================================================
+const DEDUP_TTL = 5 * 60 * 1000; // 5 minutes
+const processedMessages = new Map();
+
+// The recovery poller is a separate process and cannot see this Map. Both
+// paths create a claim file for a message id before handling it; the first
+// creator wins and the other one skips. Without the module (plain `zylos add`,
+// no 3ai image) this stays memory-only, which is what it was before.
+const claimLoad = await loadClaimStore({ via: connectionMode, log: (message) => console.warn(`[feishu] ${message}`) });
+const claimStore = claimLoad.store;
+if (claimStore) {
+  console.log(`[feishu] Dedupe claims shared with feishu-recovery at ${claimStore.dir}`);
+} else {
+  console.warn(`[feishu] Dedupe claims unavailable (${claimLoad.error}); memory-only dedupe, the recovery poller will not run`);
+}
+
+function isDuplicate(messageId) {
+  if (!messageId) return false;
+  if (processedMessages.has(messageId)) {
+    console.log(`[feishu] Duplicate message_id ${messageId}, skipping`);
+    return true;
+  }
+  if (claimStore && !claimStore.claim(messageId)) {
+    const owner = claimStore.ownerOf(messageId);
+    console.log(`[feishu] Duplicate message_id ${messageId}, skipping (already claimed by ${owner?.via || 'another path'})`);
+    return true;
+  }
+  processedMessages.set(messageId, Date.now());
+  // Cleanup old entries
+  if (processedMessages.size > 200) {
+    const now = Date.now();
+    for (const [id, ts] of processedMessages) {
+      if (now - ts > DEDUP_TTL) processedMessages.delete(id);
+    }
+  }
+  return false;
+}
+
+// Periodic cleanup of expired dedup entries (avoids accumulation in low-traffic chats)
+const dedupCleanupInterval = setInterval(() => {
+  const now = Date.now();
+  for (const [id, ts] of processedMessages) {
+    if (now - ts > DEDUP_TTL) processedMessages.delete(id);
+  }
+}, DEDUP_TTL);
+
+// Claim files live 24 h on the data volume; sweep them once an hour.
+const claimSweepInterval = setInterval(() => {
+  if (claimStore) claimStore.sweep();
+}, 60 * 60 * 1000);
+
 console.log(`[feishu] Config loaded, enabled: ${config.enabled}`);
 
 if (!config.enabled) {
@@ -270,10 +353,30 @@ if (connectionMode === 'webhook' && !config.bot?.verification_token) {
   process.exit(1);
 }
 
+// Bot identity: one object read by every consumer so a later recovery takes
+// effect without a restart (see src/lib/bot-identity.js).
+let currentAppId = '';
+try {
+  currentAppId = getCredentials().app_id || '';
+} catch {}
+const botIdentity = createBotIdentity({
+  fetchBotInfo: getBotInfo,
+  appId: currentAppId,
+  // Persist open_id + app_id so the next start has the identity without an
+  // API call. Skipped when already current.
+  persist: (identity) => {
+    const next = botIdentityConfigUpdate(config, identity);
+    if (!next) return;
+    if (saveConfig(next)) config = next;
+  },
+});
+botIdentity.loadCached(config.bot);
+
 // Watch for config changes
 watchConfig((newConfig) => {
   console.log(`[feishu] Config reloaded`);
   config = newConfig;
+  registerSecrets(newConfig.bot?.encrypt_key, newConfig.bot?.verification_token);
   if (!newConfig.enabled) {
     console.log(`[feishu] Component disabled, stopping...`);
     shutdown();
@@ -569,20 +672,17 @@ function recordHistoryEntry(historyKey, entry) {
 }
 
 /**
- * Get recent context messages from in-memory history.
- * Excludes the current message itself.
+ * Get recent context messages from in-memory history (chronological).
+ * Excludes the current message itself; with options.afterMessageId (the group
+ * cursor) only entries after it (src/lib/group-context.js).
  */
-function getInMemoryContext(historyKey, currentMessageId) {
+function getInMemoryContext(historyKey, currentMessageId, options = {}) {
   const history = chatHistories.get(historyKey);
   if (!history || history.length === 0) return [];
 
   const baseChatId = historyKey.includes(':') ? historyKey.split(':')[0] : historyKey;
   const limit = getGroupHistoryLimit(baseChatId);
-
-  // Filter out the current message and get recent entries
-  const filtered = history.filter(m => m.message_id !== currentMessageId);
-  const count = Math.min(limit, filtered.length);
-  return filtered.slice(-count);
+  return selectContextWindow(history, currentMessageId, limit, options);
 }
 
 /**
@@ -643,9 +743,9 @@ async function preloadGroupMembers(chatId) {
   }
 }
 
-async function getContextWithFallback(containerId, currentMessageId, containerType = 'chat', historyKey = containerId, historyLimit = null) {
+async function getContextWithFallback(containerId, currentMessageId, containerType = 'chat', historyKey = containerId, historyLimit = null, options = {}) {
   if (_lazyLoadedContainers.has(historyKey)) {
-    return getInMemoryContext(historyKey, currentMessageId);
+    return getInMemoryContext(historyKey, currentMessageId, options);
   }
 
   // First access after restart — try to fetch from API
@@ -685,12 +785,12 @@ async function getContextWithFallback(containerId, currentMessageId, containerTy
         }
         console.log(`[feishu] Lazy-loaded ${msgs.length} messages for ${containerType} ${historyKey}`);
       }
-      return getInMemoryContext(historyKey, currentMessageId);
+      return getInMemoryContext(historyKey, currentMessageId, options);
     }
   } catch (err) {
     console.log(`[feishu] Lazy-load failed for ${containerType} ${historyKey}: ${err.message}`);
   }
-  return getInMemoryContext(historyKey, currentMessageId);
+  return getInMemoryContext(historyKey, currentMessageId, options);
 }
 
 // Resolve user_id (or open_id fallback) to name (with TTL-based in-memory cache)
@@ -699,6 +799,7 @@ async function resolveUserName(userId, openId) {
   if (!id) return 'unknown';
 
   // Recognize bot's own messages (exact open_id or app_id match)
+  const { openId: botOpenId, appId: botAppId, appName: botAppName } = botIdentity;
   if (botOpenId && id === botOpenId) return botAppName || 'bot';
   if (botAppId && id === botAppId) return botAppName || 'bot';
 
@@ -788,12 +889,22 @@ async function logMessage(chatType, chatId, userId, openId, text, messageId, tim
   console.log(`[feishu] Logged: [${userName}] ${(resolvedText || '').substring(0, 30)}...`);
 }
 
-// Get group context messages (with API fallback after restart)
+// Get group context messages (with API fallback after restart): only what
+// came after the last group message Core confirmed (the cursor).
 async function getGroupContext(chatId, currentMessageId) {
-  return getContextWithFallback(chatId, currentMessageId, 'chat');
+  return getContextWithFallback(chatId, currentMessageId, 'chat', chatId, null, {
+    afterMessageId: groupCursors[chatId] || null
+  });
 }
 
+// Move the group cursor to a message Core confirmed. Called only through
+// markCursorDelivered (after delivery), never before sending.
 function updateCursor(chatId, messageId) {
+  if (isBehindCursor(chatHistories.get(chatId), groupCursors[chatId], messageId)) {
+    // An older @mention confirmed after a newer one: keep the newer cursor.
+    console.log(`[feishu] Cursor for ${chatId} already past ${messageId}, not moving it back`);
+    return;
+  }
   groupCursors[chatId] = messageId;
   if (!saveCursors(groupCursors)) {
     console.log(`[feishu] Failed to persist cursor for ${chatId}`);
@@ -927,7 +1038,8 @@ function resolveMentions(
 }
 
 /**
- * Parse c4-receive JSON response from stdout.
+ * Send a message to the agent via C4 (src/lib/c4.js). c4-receive gets
+ * FEISHU_INTERNAL_SECRET in its environment, as before.
  */
 function parseC4Response(stdout) {
   if (!stdout) return null;
@@ -998,7 +1110,7 @@ function buildAssistantRequest(messageId, { requireIdle } = {}) {
   });
 }
 
-async function openConversationResponse({ chatId, chatType, messageId, rootId, parentId, request, initialPhase, streamKind }) {
+async function openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId, request, initialPhase, streamKind }) {
   const responseRequest = request || buildAssistantRequest(messageId);
   if (!replyRefactorV1Enabled) {
     // Legacy mode has no card completion path (the projection port is wired only
@@ -1017,7 +1129,8 @@ async function openConversationResponse({ chatId, chatType, messageId, rootId, p
         chatType,
         replyToMessageId: chatType === 'group'
           ? (parentId || rootId || messageId)
-          : (messageId || null),
+          : (threadId ? (parentId || rootId || messageId || null) : (messageId || null)),
+        replyInThread: chatType === 'p2p' && Boolean(threadId),
       },
       ...(initialPhase ? { initialPhase } : {}),
       ...(streamKind ? { streamKind } : {}),
@@ -1341,7 +1454,7 @@ async function sendToC4(
   endpoint,
   content,
   onReject,
-  { taskEnvelope, workIntakeEnvelope, assistantRequest, priority, onSuccess } = {},
+  { taskEnvelope, workIntakeEnvelope, assistantRequest, priority, onSuccess, silentStatus = false } = {},
 ) {
   if (!content) {
     throw new TypeError('sendToC4 content must be non-empty');
@@ -1357,6 +1470,18 @@ async function sendToC4(
     assistantRequest,
     workIntakeEnvelope,
   });
+  const supportsSessionGroup = c4ReceiveSupportsOption('--session-group');
+  if (supportsSessionGroup) {
+    const group = sessionGroupFromEndpoint(endpoint);
+    if (group) args.splice(args.indexOf('--content'), 0, '--session-group', group);
+  }
+  if (silentStatus === true) {
+    if (!c4ReceiveSupportsOption('--silent-status')) {
+      console.error('[feishu] C4 does not support --silent-status; silent message not forwarded');
+      return null;
+    }
+    args.splice(args.indexOf('--content'), 0, '--silent-status');
+  }
 
   const runOnce = () => new Promise((resolve, reject) => {
     execFile('node', args, { encoding: 'utf8', timeout: 35000, env: childEnv }, (error, stdout) => {
@@ -1368,6 +1493,8 @@ async function sendToC4(
       const failure = new Error(response?.error?.message || error.message || 'C4 receive failed');
       failure.code = response?.error?.code || 'C4_TRANSPORT_FAILED';
       failure.retryable = isRetryableC4Failure(response);
+      failure.persisted = response?.error?.persisted;
+      failure.response = response;
       reject(failure);
     });
   });
@@ -1376,6 +1503,11 @@ async function sendToC4(
   try {
     delivered = await runOnce();
   } catch (firstError) {
+    if (Array.isArray(firstError.persisted) && firstError.persisted.length > 0) {
+      console.warn(`[feishu] Core stored the message before rejecting (${firstError.code}); not resending`);
+      if (onReject) await onReject(null);
+      return firstError.response || { ok: false, stored: true };
+    }
     if (!firstError.retryable) {
       console.warn(`[feishu] C4 rejected (${firstError.code}): ${firstError.message}`);
       if (onReject) await onReject(firstError.message);
@@ -1386,6 +1518,11 @@ async function sendToC4(
     try {
       delivered = await runOnce();
     } catch (retryError) {
+      if (Array.isArray(retryError.persisted) && retryError.persisted.length > 0) {
+        console.warn(`[feishu] Core stored the message after retry (${retryError.code}); not resending`);
+        if (onReject) await onReject(null);
+        return retryError.response || { ok: false, stored: true };
+      }
       console.error(`[feishu] C4 send failed after retry (${retryError.code}): ${retryError.message}`);
       if (onReject) await onReject(retryError.message);
       throw retryError;
@@ -1575,12 +1712,24 @@ async function handleTaskCardAction(event) {
   return getTaskCardActionRuntime().handle(event);
 }
 
-const taskCardEventHandlers = createTaskCardEventHandlers({
+const configuredCardActionHandler = createCardActionHandler({
+  appId: process.env.FEISHU_APP_ID,
+  getSettings: () => getConfig().card_actions,
+  logger: createRedactingLogger(),
+});
+const baseTaskCardEventHandler = createTaskCardEventHandlers({
   handleTaskCardAction,
   onError(error) {
     console.error(`[feishu] Task card action rejected: ${error.message}`);
   },
-});
+})['card.action.trigger'];
+const taskCardEventHandlers = {
+  'card.action.trigger': async (event) => {
+    const result = await configuredCardActionHandler(event);
+    if (result?.toast) return result;
+    return baseTaskCardEventHandler(event);
+  },
+};
 
 let taskV2StatusEventIngestor = null;
 function openTaskV2StatusInbox() {
@@ -1605,9 +1754,9 @@ const taskV2EventHandlers = createTaskV2EventHandlerEntries({
   async handle(data) {
     try {
       const result = handleTaskV2StatusEvent(data);
-      console.log(`[feishu] Task v2 status event: ${result.status}`);
+      console.log('[feishu] Task v2 status event: ' + result.status);
     } catch (err) {
-      console.error(`[feishu] Error queuing Task v2 status event: ${err.message}`);
+      console.error('[feishu] Error queuing Task v2 status event: ' + err.message);
       throw err;
     }
   },
@@ -1707,31 +1856,6 @@ async function handleAuthorizedTaskInput({
   return { handled: true, route };
 }
 
-/**
- * Build structured endpoint string for C4.
- * Format: chatId|type:group|root:rootId|parent:parentId|msg:messageId
- * C4 treats endpoint as opaque string; send.js parses it.
- */
-function buildEndpoint(chatId, { chatType, rootId, parentId, messageId, threadId } = {}) {
-  let endpoint = chatId;
-  if (chatType) {
-    endpoint += `|type:${chatType}`;
-  }
-  if (rootId) {
-    endpoint += `|root:${rootId}`;
-  }
-  if (parentId) {
-    endpoint += `|parent:${parentId}`;
-  }
-  if (messageId) {
-    endpoint += `|msg:${messageId}`;
-  }
-  if (threadId) {
-    endpoint += `|thread:${threadId}`;
-  }
-  return endpoint;
-}
-
 function toIsoTimestamp(value) {
   if (value === undefined || value === null || value === '') return null;
   const numeric = Number(value);
@@ -1802,6 +1926,7 @@ async function handleWorkIntakeResult(response, {
   chatType,
   rootId,
   parentId,
+  threadId,
   assistantRequest,
 }) {
   if (!workIntakeResultHandler) {
@@ -1823,6 +1948,7 @@ async function handleWorkIntakeResult(response, {
             messageId: context.messageId,
             rootId: context.rootId,
             parentId: context.parentId,
+            threadId: context.threadId,
             request: context.assistantRequest,
             streamKind: 'task',
             ...(plainMode
@@ -1854,6 +1980,7 @@ async function handleWorkIntakeResult(response, {
           messageId: context.messageId,
           rootId: context.rootId,
           parentId: context.parentId,
+          threadId: context.threadId,
           request: context.assistantRequest,
         });
         return opened
@@ -1880,58 +2007,9 @@ async function handleWorkIntakeResult(response, {
     chatType,
     rootId,
     parentId,
+    threadId,
     assistantRequest,
   });
-}
-
-/**
- * Parse the msg_type/body.content of a single Feishu message item (as returned
- * by `im.message.get`) into display text, resolving mentions if present.
- *
- * NOTE on resource keys: image/file/audio keys are rendered as inert text
- * markers only. For merge-forward children they are NOT downloadable at all —
- * Feishu returns error 234043 for the wrapper's id, a child's id, or a card
- * message id (「获取消息中的资源文件」§使用限制) — so they must never be fed
- * into the normal download path.
- */
-function parseMessageItemText(msg, fallbackMessageId) {
-  const messageId = msg.message_id || fallbackMessageId;
-  // body.content is not guaranteed to be JSON for every msg_type — a nested
-  // forward-of-a-forward can come back as a bare "Merged and Forwarded
-  // Message" string rather than a JSON payload.
-  let content;
-  try {
-    content = JSON.parse(msg.body?.content || '{}');
-  } catch {
-    content = {};
-  }
-  let text;
-  if (msg.msg_type === 'text') {
-    text = content.text || '';
-  } else if (msg.msg_type === 'post') {
-    ({ text } = extractPostText(content.content || [], messageId));
-    if (content.title) text = `[${content.title}] ${text}`;
-  } else if (msg.msg_type === 'interactive') {
-    text = extractInteractiveText(content);
-  } else if (msg.msg_type === 'file') {
-    text = `[file: ${content.file_name || 'unknown'}, file_key: ${content.file_key}, msg_id: ${messageId}]`;
-  } else if (msg.msg_type === 'image') {
-    text = `[image, image_key: ${content.image_key}, msg_id: ${messageId}]`;
-  } else if (msg.msg_type === 'audio') {
-    text = `[audio, file_key: ${content.file_key}, msg_id: ${messageId}]`;
-  } else if (msg.msg_type === 'media') {
-    text = `[media: ${content.file_name || 'video'}, file_key: ${content.file_key}, msg_id: ${messageId}]`;
-  } else if (msg.msg_type === 'sticker') {
-    text = `[sticker, file_key: ${content.file_key || 'unknown'}]`;
-  } else if (msg.msg_type === 'merge_forward') {
-    text = '[nested merge_forward message]';
-  } else {
-    text = `[${msg.msg_type} message]`;
-  }
-  if (msg.mentions && msg.mentions.length > 0) {
-    text = resolveMentions(text, msg.mentions);
-  }
-  return text;
 }
 
 /**
@@ -1986,7 +2064,13 @@ async function fetchMergeForwardContent(messageId) {
     return await renderMergeForward({
       items: await fetchMessageItems(messageId),
       rootId: messageId,
-      parseItemText: (item) => parseMessageItemText(item, item.message_id),
+      // Resource markers inside a forward must cite the id of the forward
+      // message the bot received, not the child's own id — with the child id
+      // Feishu rejects the download (400「图片与消息不匹配」); the outer id
+      // downloads the same key. renderMergeForward threads that id down through
+      // every nesting level.
+      parseItemText: (item, outerId) =>
+        parseMessageItemText(item, item.message_id, { resourceMessageId: outerId }),
       resolveSenderName: (item) => resolveUserName(null, item.sender?.id),
       fetchItems: fetchMessageItems,
       log: (msg) => console.log(`[feishu] ${msg}`),
@@ -2083,62 +2167,6 @@ function buildSafeDownloadPath(downloadDir, prefix, fileName) {
     throw new Error('Path traversal blocked');
   }
   return filePath;
-}
-
-/**
- * Extract text from a Feishu post (rich text) message.
- * Post messages have nested arrays: paragraphs > elements.
- * Each element has a tag (text, at, a, img, media, emotion).
- *
- * @param {Array} paragraphs - content.content array from post message
- * @param {string} messageId - message ID for lazy media references
- * @returns {{ text: string, imageKeys: string[] }} Extracted text and image keys
- */
-function extractPostText(paragraphs, messageId) {
-  const imageKeys = [];
-  const lines = [];
-
-  for (const paragraph of paragraphs) {
-    if (!Array.isArray(paragraph)) continue;
-    const parts = [];
-
-    for (const el of paragraph) {
-      switch (el.tag) {
-        case 'text':
-          parts.push(el.text || '');
-          break;
-        case 'at':
-          parts.push(`@${el.user_name || el.user_id || 'unknown'}`);
-          break;
-        case 'a':
-          if (el.href) {
-            parts.push(`${el.text || ''}(${el.href})`);
-          } else {
-            parts.push(el.text || '');
-          }
-          break;
-        case 'img':
-          if (el.image_key) {
-            imageKeys.push(el.image_key);
-            parts.push(`[image, image_key: ${el.image_key}, msg_id: ${messageId}]`);
-          }
-          break;
-        case 'media':
-          parts.push(`[media, file_key: ${el.file_key || 'unknown'}, msg_id: ${messageId}]`);
-          break;
-        case 'emotion':
-          parts.push(el.emoji_type ? `[${el.emoji_type}]` : '');
-          break;
-        default:
-          if (el.text) parts.push(el.text);
-          break;
-      }
-    }
-
-    lines.push(parts.join(''));
-  }
-
-  return { text: lines.join('\n'), imageKeys };
 }
 
 // Extract content from Feishu message
@@ -2274,20 +2302,15 @@ async function isDmAllowed(userId, openId, sender) {
   }).allowed;
 }
 
-// Reply-to (threaded/quoted) sends only make sense in group chats. In a p2p DM
-// they silently drop (Feishu returns code:0 but the reply is not surfaced in the
-// main view), so this must be chat-type-aware — hence chatType is required.
+// Reply-to (threaded/quoted) sends only make sense in group chats and p2p topic
+// threads. In a p2p DM outside a thread they silently drop (Feishu returns code:0
+// but the reply is not surfaced in the main view), so this must be chat-type- and
+// thread-aware — hence chatType (and threadId when present) are passed.
 // Delegates the target decision to chooseReplyTarget (via sendThreadAware) so it
 // stays consistent with the outbound send routing.
-async function sendThreadAwareMessage(chatId, text, {
-  chatType,
-  rootId,
-  parentId,
-  messageId,
-  uuid,
-} = {}) {
+async function sendThreadAwareMessage(chatId, text, { chatType, rootId, parentId, messageId, threadId, uuid } = {}) {
   return sendThreadAware(
-    { chatId, text, chatType, rootId, parentId, messageId, uuid },
+    { chatId, text, chatType, rootId, parentId, messageId, threadId, uuid },
     { replyToMessage, sendMessage },
   );
 }
@@ -2305,8 +2328,8 @@ async function handleMessage(data, metadata = {}) {
 
   const senderId = sender.sender_id?.open_id || sender.sender_id?.app_id || sender.sender_id?.user_id || '';
   if (senderId && (
-    String(senderId) === String(botAppId || '') ||
-    String(senderId) === String(botOpenId || '') ||
+    String(senderId) === String(botIdentity.appId || '') ||
+    String(senderId) === String(botIdentity.openId || '') ||
     String(senderId) === String(config.app_id || '') ||
     String(senderId) === String(config.bot_open_id || '')
   )) return;
@@ -2323,6 +2346,16 @@ async function handleMessage(data, metadata = {}) {
 
   // DEBUG: log threading fields for analysis
   console.log(`[feishu] DEBUG threading: msg=${messageId} root=${rootId} parent=${parentId} thread=${threadId} upper=${upperMessageId}`);
+
+  // The durable inbox owns retries for the same row. Its first attempt still
+  // participates in cross-path dedupe; later attempts must not be mistaken for
+  // already completed work by the process Map or shared claim store.
+  const inboxRetry = Number.isInteger(metadata.attempt) && metadata.attempt > 1;
+  if (!inboxRetry && isDuplicate(messageId)) return;
+  await botIdentity.ensureForMessage();
+  botOpenId = botIdentity.openId || botOpenId;
+  botAppId = botIdentity.appId || botAppId;
+  botAppName = botIdentity.appName || botAppName;
 
   // Mention-only is the safe default. Explicit smart groups retain the legacy
   // no-mention conversation path, while task protocols stay mention-gated.
@@ -2423,6 +2456,9 @@ async function handleMessage(data, metadata = {}) {
 
   // Build structured endpoint with routing metadata
   const endpoint = buildEndpoint(chatId, { chatType, rootId, parentId, messageId, threadId });
+  // Remember DM vs group so a bare chat id (proactive send) maps to its
+  // session group without an API call (scripts/session-group.js).
+  recordChatType(chatId, chatType);
 
   // quotedContent is fetched lazily after routing eligibility checks
   let quotedContent = null;
@@ -2504,7 +2540,7 @@ async function handleMessage(data, metadata = {}) {
 
     // Handle images (lazy download: only when message is being sent to C4)
     if (imageKeys.length > 0) {
-      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId });
+      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId });
       const mediaPaths = [];
       for (const imgKey of imageKeys) {
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -2526,7 +2562,7 @@ async function handleMessage(data, metadata = {}) {
     }
 
     if (fileKey) {
-      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId });
+      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId });
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       let localPath = null;
       try {
@@ -2558,7 +2594,7 @@ async function handleMessage(data, metadata = {}) {
     if (workIntakeEnvelope) {
       assistantRequest = buildAssistantRequest(messageId);
     } else if (taskRoute?.kind !== 'task-intent') {
-      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId });
+      assistantRequest = await openConversationResponse({ chatId, chatType, messageId, rootId, parentId, threadId });
     }
     await sendToC4('feishu', endpoint, msg, rejectReply, {
       taskEnvelope: taskRoute?.kind === 'task-intent'
@@ -2577,6 +2613,7 @@ async function handleMessage(data, metadata = {}) {
             chatType,
             rootId,
             parentId,
+            threadId,
             assistantRequest,
           });
           if (['create_task', 'confirm'].includes(response?.workIntake?.decision)) {
@@ -2585,7 +2622,7 @@ async function handleMessage(data, metadata = {}) {
           return result;
         }
         : taskRoute?.kind === 'task-intent'
-          ? () => settleTypingIndicator(messageId)
+          ? async () => { await settleTypingIndicator(messageId); }
           : undefined,
     });
     return;
@@ -2637,7 +2674,11 @@ async function handleMessage(data, metadata = {}) {
       : `[feishu] Bot @mentioned in group ${chatId}`);
     await preloadGroupMembers(chatId);
     const contextMessages = await getGroupContext(chatId, messageId);
-    updateCursor(chatId, messageId);
+    // The cursor moves only once Core confirms delivery (sent, or stored then
+    // rejected). TRY_LATER / MAYBE_LOST, a throw below, or a crash before Core
+    // answers leave it where it was, so the next @mention still carries this
+    // message as context.
+    const markCursorDelivered = createCursorMarker(() => updateCursor(chatId, messageId));
 
     if (!assistantRequest && groupActivation.showImmediateResponse) {
       await addTypingIndicator(messageId);
@@ -2659,8 +2700,17 @@ async function handleMessage(data, metadata = {}) {
     const senderName = await resolveUserName(senderUserId, senderOpenId);
     const cleanText = resolveMentions(text, mentions);
     const threadRootId = threadId ? rootId : null;
-    const groupRejectReply = async () => {
-      if (!groupActivation.showImmediateResponse) return;
+    const smartNoMention = groupActivation.smartMode && !mentionedAtIngress;
+    const silentGroup = config.c4?.smartNoMentionSilent === true && smartNoMention;
+    const groupRejectReply = async (notice) => {
+      // Only sendToC4 passes explicit null when Core confirms persistence.
+      // Undefined also comes from local media failures and must remain failed.
+      if (notice === null) {
+        await settleTypingIndicator(messageId);
+        markCursorDelivered();
+        return;
+      }
+      if (silentGroup || !groupActivation.showImmediateResponse) return;
       let presented = false;
       if (assistantRequest) {
         presented = await failConversationResponse(assistantRequest);
@@ -2670,7 +2720,7 @@ async function handleMessage(data, metadata = {}) {
           presented = await sendThreadAwareMessage(
             chatId,
             '处理未完成，请稍后重试。',
-            { chatType, rootId, parentId, messageId },
+            { chatType, rootId, parentId, messageId, threadId },
           );
         } catch (error) {
           console.error('[feishu] reject reply failed:', error.message);
@@ -2678,6 +2728,18 @@ async function handleMessage(data, metadata = {}) {
       }
       if (presented) await settleTypingIndicator(messageId);
     };
+
+    if (smartNoMention) {
+      const smartText = cleanText || (imageKeys.length ? '[image]' : fileKey ? `[file: ${fileName}]` : text);
+      const msg = formatMessage('group', senderName, smartText, contextMessages, null, {
+        quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true,
+      });
+      await sendToC4('feishu', endpoint, msg, groupRejectReply, {
+        onSuccess: markCursorDelivered,
+        silentStatus: silentGroup,
+      });
+      return;
+    }
 
     // Handle images (lazy download: only for messages being sent to C4)
     if (imageKeys.length > 0) {
@@ -2696,7 +2758,7 @@ async function handleMessage(data, metadata = {}) {
       if (mediaPaths.length > 0) {
         const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
         const msg = formatMessage('group', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, contextMessages, mediaPaths[0], { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId) });
-        await sendToC4('feishu', endpoint, msg, groupRejectReply, { assistantRequest: assistantRequest || undefined });
+        await sendToC4('feishu', endpoint, msg, groupRejectReply, { assistantRequest: assistantRequest || undefined, onSuccess: markCursorDelivered });
       } else {
         await groupRejectReply();
       }
@@ -2717,7 +2779,7 @@ async function handleMessage(data, metadata = {}) {
       const result = localPath ? await downloadFile(messageId, fileKey, localPath) : { success: false };
       if (result.success && localPath) {
         const msg = formatMessage('group', senderName, `[file: ${fileName}]${cleanText ? ' ' + cleanText : ''}`, contextMessages, localPath, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId) });
-        await sendToC4('feishu', endpoint, msg, groupRejectReply, { assistantRequest: assistantRequest || undefined });
+        await sendToC4('feishu', endpoint, msg, groupRejectReply, { assistantRequest: assistantRequest || undefined, onSuccess: markCursorDelivered });
       } else {
         await groupRejectReply();
       }
@@ -2753,6 +2815,7 @@ async function handleMessage(data, metadata = {}) {
       assistantRequest: assistantRequest || undefined,
       onSuccess: workIntakeEnvelope
         ? async (response) => {
+          markCursorDelivered();
           const result = await handleWorkIntakeResult(response, {
             inboundEnvelope: workIntakeEnvelope,
             endpoint,
@@ -2761,6 +2824,7 @@ async function handleMessage(data, metadata = {}) {
             chatType,
             rootId,
             parentId,
+            threadId,
             assistantRequest,
           });
           if (['create_task', 'confirm'].includes(response?.workIntake?.decision)) {
@@ -2769,8 +2833,8 @@ async function handleMessage(data, metadata = {}) {
           return result;
         }
         : taskRoute?.kind === 'task-intent'
-          ? () => settleTypingIndicator(messageId)
-          : undefined,
+          ? async () => { markCursorDelivered(); await settleTypingIndicator(messageId); }
+          : markCursorDelivered,
     });
   }
 }
@@ -2825,13 +2889,14 @@ function startWebSocket(creds) {
     appSecret: creds.app_secret,
     domain: Lark.Domain.Feishu,
     loggerLevel: Lark.LoggerLevel.info,
+    logger: createRedactingLogger(),
     autoReconnect: true
   });
 
   console.log('[feishu] Connecting to Feishu via WebSocket...');
 
   wsClient.start({
-    eventDispatcher: new Lark.EventDispatcher({}).register({
+    eventDispatcher: new Lark.EventDispatcher({ logger: createRedactingLogger() }).register({
       'im.chat.member.bot.added_v1': async (data) => {
         await handleGroupAutoallow(data, data.event_id || data.header?.event_id || null);
       },
@@ -2909,10 +2974,10 @@ function startWebhook(creds) {
     if (taskV2Enabled && typeof taskV2EventHandlers[eventType] === 'function') {
       try {
         const result = handleTaskV2StatusEvent(event);
-        console.log(`[feishu] Task v2 status event: ${result.status}`);
+        console.log('[feishu] Task v2 status event: ' + result.status);
         return res.status(200).json({ ok: true });
       } catch (error) {
-        console.error(`[feishu] Task v2 status event failed: ${error.message}`);
+        console.error('[feishu] Task v2 status event failed: ' + error.message);
         return res.status(503).json({ error: 'Task v2 status event unavailable' });
       }
     }
@@ -2996,7 +3061,8 @@ function startWebhook(creds) {
       status: 'ok',
       service: 'zylos-feishu',
       mode: 'webhook',
-      cursors: Object.keys(groupCursors).length
+      cursors: Object.keys(groupCursors).length,
+      botIdentity: botIdentity.status()
     });
   });
 
@@ -3012,8 +3078,8 @@ function startWebhook(creds) {
     const entry = {
       timestamp: new Date().toISOString(),
       message_id: messageId || `bot_${Date.now()}`,
-      user_id: botOpenId || 'bot',
-      user_name: botAppName || 'bot',
+      user_id: botIdentity.openId || 'bot',
+      user_name: botIdentity.appName || 'bot',
       text
     };
     // Thread messages go to thread only (context isolation)
@@ -3068,6 +3134,7 @@ function shutdown() {
   clearInterval(typingCheckInterval);
   clearInterval(userCachePersistInterval);
   clearInterval(workIntakeConfirmationRetryInterval);
+  botIdentity.stop();
 
   stopWatching();
   persistUserCache();
@@ -3124,6 +3191,10 @@ if (!creds.app_id || !creds.app_secret) {
 // Fetch bot identity, then start the selected transport
 (async () => {
   try {
+    await botIdentity.fetchAtStartup();
+    botOpenId = botIdentity.openId || botOpenId;
+    botAppId = botIdentity.appId || botAppId;
+    botAppName = botIdentity.appName || botAppName;
     if (replyRefactorV1Enabled) {
       replyComposition = initializeReplyRefactorComposition(creds);
       console.log('[feishu] Reply refactor v1 composition: enabled');
@@ -3163,35 +3234,7 @@ if (!creds.app_id || !creds.app_secret) {
     return;
   }
 
-  try {
-    const client = new Lark.Client({
-      appId: creds.app_id,
-      appSecret: creds.app_secret,
-      appType: Lark.AppType.SelfBuild,
-      domain: Lark.Domain.Feishu
-    });
 
-    const res = await client.request({
-      method: 'GET',
-      url: '/open-apis/bot/v3/info',
-    });
-
-    if (res.code === 0 && res.bot) {
-      botOpenId = res.bot.open_id;
-      botAppName = res.bot.app_name || 'bot';
-      console.log(`[feishu] Bot identity: ${botAppName} (${botOpenId})`);
-    } else {
-      console.error(`[feishu] Warning: Could not fetch bot info: ${res.msg}`);
-    }
-  } catch (err) {
-    console.error(`[feishu] Warning: getBotInfo failed: ${err.message}`);
-  }
-
-  // Store app_id for exact bot message matching
-  try {
-    const creds2 = getCredentials();
-    botAppId = creds2.app_id || '';
-  } catch {}
 
   try {
     if (replyComposition?.enabled) {
@@ -3228,6 +3271,7 @@ if (!creds.app_id || !creds.app_secret) {
           appSecret: creds.app_secret,
           appType: Lark.AppType.SelfBuild,
           domain: Lark.Domain.Feishu,
+          logger: createRedactingLogger(),
         }),
       })
       : undefined;

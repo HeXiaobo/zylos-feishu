@@ -14,6 +14,7 @@ test('derives the exact Feishu reply target from a durable C4 route', () => {
     chatId: 'oc_group',
     chatType: 'group',
     replyToMessageId: 'om_parent',
+    replyInThread: false,
   });
   assert.deepEqual(targetFromC4Route({
     channel: 'feishu',
@@ -22,6 +23,7 @@ test('derives the exact Feishu reply target from a durable C4 route', () => {
     chatId: 'oc_dm',
     chatType: 'p2p',
     replyToMessageId: 'om_message',
+    replyInThread: false,
   });
 });
 test('a durable Core delivery recreates a missing placeholder before applying events', async () => {
@@ -69,11 +71,18 @@ test('a durable Core delivery recreates a missing placeholder before applying ev
       chatId: 'oc_dm',
       chatType: 'p2p',
       replyToMessageId: 'om_recover',
+      replyInThread: false,
     },
   });
 });
 
 test('DM durable routes quote the trigger, never inherited topic facts', () => {
   assert.equal(targetFromC4Route({channel: 'feishu', endpointId: 'oc_dm|type:p2p|root:om_old|parent:om_parent|msg:om_new'}).replyToMessageId, 'om_new');
+  assert.deepEqual(targetFromC4Route({channel: 'feishu', endpointId: 'oc_dm|type:p2p|root:om_root|msg:om_topic_message|thread:om_thread'}), {
+    chatId: 'oc_dm',
+    chatType: 'p2p',
+    replyToMessageId: 'om_root',
+    replyInThread: true,
+  });
   assert.equal(targetFromC4Route({channel: 'feishu', endpointId: 'oc_dm|type:p2p|root:om_old'}).replyToMessageId, null);
 });

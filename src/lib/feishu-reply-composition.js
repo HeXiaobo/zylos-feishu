@@ -66,8 +66,17 @@ export function resolveFeishuRouteTarget(targetRef) {
       route.parentId || route.rootId || route.messageId,
       'Feishu group route reply target',
     )
-    : (route.messageId ? requireText(route.messageId, 'Feishu direct reply target') : null);
-  return Object.freeze({ chatId, chatType, replyToMessageId });
+    : (route.threadId
+      ? (route.parentId || route.rootId || route.messageId
+        ? requireText(route.parentId || route.rootId || route.messageId, 'Feishu topic reply target')
+        : null)
+      : (route.messageId ? requireText(route.messageId, 'Feishu direct reply target') : null));
+  return Object.freeze({
+    chatId,
+    chatType,
+    replyToMessageId,
+    replyInThread: chatType === 'p2p' && Boolean(route.threadId),
+  });
 }
 
 function createLegacyComposition(legacy) {

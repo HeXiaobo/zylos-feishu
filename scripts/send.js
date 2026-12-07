@@ -25,6 +25,11 @@ import {
   getCredentials,
 } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
+import { sendCard } from '../src/lib/card-send.js';
+import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
+import { shouldUseCard } from '../src/lib/card-decision.js';
+import { createReplyReceipts } from '../src/lib/reply-receipts.js';
+import { sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
 import { convertAtMentionsForCard } from '../src/lib/at-mention.js';
 import { sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage } from '../src/lib/message.js';
 import { initMention, buildMentionContent, buildMentionMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
@@ -95,13 +100,19 @@ if (isSilentResponse(message)) {
 
 // Check if component is enabled
 const config = getConfig();
+installConsoleRedaction();
+registerSecrets(process.env.FEISHU_APP_SECRET);
+const receipts = createReplyReceipts({ enabled: config.c4?.replyReceipts, token: process.env.ZYLOS_REPLY_RECEIPT_TOKEN });
 if (!config.enabled) {
   console.error('Error: feishu is disabled in config');
   process.exit(1);
 }
 
-// Parse media prefix
-const mediaMatch = message.match(/^\[MEDIA:(\w+)\](.+)$/);
+// Recognize card media before the generic media regex, including empty paths.
+const CARD_MEDIA_PREFIX = '[MEDIA:card]';
+const isCardMessage = message.startsWith(CARD_MEDIA_PREFIX);
+const cardPath = isCardMessage ? message.slice(CARD_MEDIA_PREFIX.length) : '';
+const mediaMatch = isCardMessage ? null : message.match(/^\[MEDIA:(\w+)\](.+)$/);
 
 /**
  * Split long message into chunks (markdown-aware).
@@ -181,6 +192,47 @@ function splitMessage(text, maxLength) {
   return chunks;
 }
 
+const CARD_MAX_LENGTH = 4000;
+
+// Inside a Feishu topic thread (endpoint has `thread:`), keep replies in the thread.
+function threadOpts() {
+  return { replyInThread: Boolean(parsedEndpoint.thread) };
+}
+
+/**
+ * Send a single chunk as a markdown card, with routing logic.
+ * Falls back to plain text on card failure.
+ */
+async function sendCardChunk(chunk, isFirstChunk) {
+  const { chatId } = parsedEndpoint;
+  // The card API speaks a different @-mention syntax than text messages do
+  // (<at id=x></at> vs <at user_id="x">Name</at>). Callers write the text form —
+  // it is the only one documented for c4-send and the one that works on the
+  // text path — so convert here, or every mention in a markdown-bearing message
+  // renders as literal text and notifies nobody. See src/lib/at-mention.js.
+  const cardChunk = convertAtMentionsForCard(chunk);
+  // p2p DMs only reply-to inside a topic thread (see reply-target.js).
+  const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
+  let result;
+
+  if (replyTarget) {
+    try {
+      result = await replyMarkdownCard(replyTarget, cardChunk, threadOpts());
+    } catch (err) {
+      console.log('[feishu] Card reply threw, falling back:', err.message);
+      result = { success: false };
+    }
+    if (!result.success) {
+      result = await sendMarkdownCard(chatId, cardChunk);
+    }
+  } else {
+    result = await sendMarkdownCard(chatId, cardChunk);
+  }
+
+  return result;
+}
+
+
 /**
  * Send text message with auto-chunking.
  * When useMarkdownCard is enabled, all ordinary assistant text uses the same
@@ -193,7 +245,7 @@ function splitMessage(text, maxLength) {
  * Reply failures fall back to sendMessage (DM) or sendToGroup (group).
  */
 async function sendText(endpoint, text) {
-  const useCard = config.message?.useMarkdownCard === true;
+  const useCard = shouldUseCard(config.message, text);
   const { chatId, type } = parsedEndpoint;
   const isDM = type === 'p2p';
 
@@ -201,6 +253,19 @@ async function sendText(endpoint, text) {
     const requestId = requestIdForC4Delivery(process.env);
     if (!requestId) {
       console.warn('[feishu] Unified card skipped: Core did not provide a stable C4 delivery identity');
+      const cardChunks = splitMessage(text, CARD_MAX_LENGTH);
+      for (let i = 0; i < cardChunks.length; i++) {
+        let result = await sendCardChunk(cardChunks[i], i === 0);
+        if (!result.success) {
+          const plainChunks = splitMessage(cardChunks[i], MAX_LENGTH);
+          for (let j = 0; j < plainChunks.length; j++) {
+            result = await sendPlainTextChunk(endpoint, plainChunks[j], i === 0 && j === 0);
+            if (!result.success) throw new Error(result.message);
+            receipts.collect(result);
+          }
+        } else receipts.collect(result);
+      }
+      return;
     } else {
       const replyToMessageId = chooseReplyTarget(parsedEndpoint, { isFirstChunk: true, quoteDirectMessage: true }) || null;
       const cardText = convertAtMentionsForCard(buildMentionMarkdown(text, await buildMentionContext()));
@@ -278,7 +343,7 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
   const { chatId, type } = parsedEndpoint;
   const isDM = type === 'p2p';
   // Quote the triggering DM message inline; never inherit its old thread.
-  const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk, quoteDirectMessage: true });
+  const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
   // Resolve configured @names before choosing the transport. Plain text stays
   // `text`; resolved mentions use Feishu's rich-text `post` representation.
   // Group sends resolve against the target chat's live member list (issue #81).
@@ -287,7 +352,7 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
 
   if (replyTarget) {
     try {
-      result = await replyToMessage(replyTarget, content, msgType, isDM ? { replyInThread: false } : {});
+      result = await replyToMessage(replyTarget, content, msgType, threadOpts());
     } catch (err) {
       console.log('[feishu] Reply threw, falling back:', err.message);
       result = { success: false };
@@ -304,6 +369,7 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
     result = await sendToGroup(endpoint, content, msgType);
   }
 
+  receipts.collect(result);
   return result;
 }
 
@@ -314,7 +380,7 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
 async function sendMedia(type, filePath) {
   const trimmedPath = filePath.trim();
   const { chatId, root, parent } = parsedEndpoint;
-  // p2p DMs never reply-to (invisible in the 1:1 view); only groups reply.
+  // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint);
 
   if (type === 'image') {
@@ -324,20 +390,20 @@ async function sendMedia(type, filePath) {
     }
     if (replyTarget) {
       try {
-        const result = await replyToMessage(replyTarget, JSON.stringify({ image_key: uploadResult.imageKey }), 'image');
-        if (result.success) return;
+        const result = await replyToMessage(replyTarget, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
+        if (result.success) { receipts.collect(result); return; }
         console.log('[feishu] Image reply failed, falling back to sendImage:', result.message);
         if (parent && root && parent !== root) {
-          const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image');
-          if (rootReply.success) return;
+          const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
+          if (rootReply.success) { receipts.collect(rootReply); return; }
           console.log('[feishu] Image root reply fallback failed, falling back to sendImage:', rootReply.message);
         }
       } catch (err) {
         console.log('[feishu] Image reply threw, falling back:', err.message);
         if (parent && root && parent !== root) {
           try {
-            const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image');
-            if (rootReply.success) return;
+            const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
+            if (rootReply.success) { receipts.collect(rootReply); return; }
           } catch {}
         }
       }
@@ -346,6 +412,7 @@ async function sendMedia(type, filePath) {
     if (!sendResult.success) {
       throw new Error(`Failed to send image: ${sendResult.message}`);
     }
+    receipts.collect(sendResult);
   } else if (type === 'file') {
     const uploadResult = await uploadFile(trimmedPath);
     if (!uploadResult.success) {
@@ -353,20 +420,20 @@ async function sendMedia(type, filePath) {
     }
     if (replyTarget) {
       try {
-        const result = await replyToMessage(replyTarget, JSON.stringify({ file_key: uploadResult.fileKey }), 'file');
-        if (result.success) return;
+        const result = await replyToMessage(replyTarget, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
+        if (result.success) { receipts.collect(result); return; }
         console.log('[feishu] File reply failed, falling back to sendFile:', result.message);
         if (parent && root && parent !== root) {
-          const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file');
-          if (rootReply.success) return;
+          const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
+          if (rootReply.success) { receipts.collect(rootReply); return; }
           console.log('[feishu] File root reply fallback failed, falling back to sendFile:', rootReply.message);
         }
       } catch (err) {
         console.log('[feishu] File reply threw, falling back:', err.message);
         if (parent && root && parent !== root) {
           try {
-            const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file');
-            if (rootReply.success) return;
+            const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
+            if (rootReply.success) { receipts.collect(rootReply); return; }
           } catch {}
         }
       }
@@ -375,6 +442,7 @@ async function sendMedia(type, filePath) {
     if (!sendResult.success) {
       throw new Error(`Failed to send file: ${sendResult.message}`);
     }
+    receipts.collect(sendResult);
   } else {
     throw new Error(`Unsupported media type: ${type}`);
   }
@@ -411,6 +479,7 @@ async function recordOutgoing(text) {
       internalSecret = fs.readFileSync(path.join(DATA_DIR, '.internal-token'), 'utf8').trim();
     } catch {}
   }
+  registerSecrets(internalSecret);
   if (!internalSecret) {
     console.warn('[feishu] Warning: FEISHU_INTERNAL_SECRET not set — record-outgoing will be rejected (403)');
     return;
@@ -446,7 +515,7 @@ async function send() {
       if (!isTaskCommentsEnabled(process.env)) {
         throw new Error('Task comment replies are disabled');
       }
-      if (mediaMatch) throw new Error('Task comment replies currently support text only');
+      if (mediaMatch || isCardMessage) throw new Error('Task comment replies currently support text only');
       const [
         { getClient },
         { openTaskCommentStore },
@@ -487,7 +556,7 @@ async function send() {
     } else {
       const assistantRequestId = process.env.C4_ASSISTANT_REQUEST_ID || null;
       let streamed = false;
-      if (assistantRequestId && !mediaMatch) {
+      if (assistantRequestId && !mediaMatch && !isCardMessage) {
         try {
           const responseStream = createConversationResponseStream({
             client: getClient(),
@@ -511,6 +580,11 @@ async function send() {
 
       if (streamed) {
         await recordOutgoing(message);
+      } else if (isCardMessage) {
+        const result = await sendCard({ ...parsedEndpoint, cardPath }, { replyToMessage, sendMessage });
+        console.log(`[feishu] card sent message_id=${result.messageId || 'unknown'} via=${result.via}`);
+        receipts.collect(result);
+        await recordOutgoing(`[sent card] ${result.summary}`);
       } else if (mediaMatch) {
         const [, mediaType, mediaPath] = mediaMatch;
         await sendMedia(mediaType, mediaPath);
@@ -523,6 +597,7 @@ async function send() {
     // Task comments have no inbound message reaction lifecycle. Ordinary
     // assistant replies must durably settle their exact trigger message.
     settleAssistantReplyPresence();
+    receipts.emit();
     console.log('Message sent successfully');
     process.exit(0);
   } catch (err) {

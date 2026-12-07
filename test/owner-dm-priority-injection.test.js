@@ -25,17 +25,20 @@ test('every p2p sendToC4 call site passes the admission priority; group call sit
     'the work-intake p2p call site must pass priority',
   );
 
-  const groupSites = indexSource.match(/groupRejectReply, \{ assistantRequest: assistantRequest \|\| undefined \}\);/g) ?? [];
-  assert.ok(groupSites.length >= 2, 'group call sites must stay on the default priority');
-  for (const site of groupSites) {
-    assert.equal(site.includes('priority'), false, 'group call sites must not pass priority');
-  }
+  const groupStart = indexSource.indexOf("if (chatType === 'group')", indexSource.indexOf('const dmPriority'));
+  const groupEnd = indexSource.indexOf('function startWebSocket', groupStart);
+  const groupBlock = indexSource.slice(groupStart, groupEnd);
+  assert.ok(groupBlock.includes('groupRejectReply'), 'group call sites retain their reject handler');
+  assert.doesNotMatch(groupBlock, /priority:\s*dmPriority/,
+    'group call sites must stay on the default priority');
+  assert.equal((indexSource.match(/priority: dmPriority/g) ?? []).length, 5,
+    'only the five p2p call sites may pass owner admission priority');
 });
 
 test('sendToC4 forwards priority to buildC4ReceiveArgs', () => {
   const signatureStart = indexSource.indexOf('async function sendToC4(');
   assert.notEqual(signatureStart, -1);
   const body = indexSource.slice(signatureStart, indexSource.indexOf('\nfunction ', signatureStart));
-  assert.match(body, /\{ taskEnvelope, workIntakeEnvelope, assistantRequest, priority, onSuccess \} = \{\}/);
+  assert.match(body, /\{ taskEnvelope, workIntakeEnvelope, assistantRequest, priority, onSuccess, silentStatus = false \} = \{\}/);
   assert.match(body, /buildC4ReceiveArgs\(\{[\s\S]*?priority,[\s\S]*?\}\);/);
 });

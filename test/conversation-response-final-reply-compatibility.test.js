@@ -48,7 +48,7 @@ function claim({ action = 'send', attemptId = 'attempt:compat:1', reply = intent
 }
 
 function target() {
-  return { chatId: 'oc-compat', chatType: 'group', replyToMessageId: 'om-source' };
+  return { chatId: 'oc-compat', chatType: 'group', replyToMessageId: 'om-source', replyInThread: false };
 }
 
 function createClient({
