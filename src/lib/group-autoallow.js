@@ -20,13 +20,11 @@ export function createGroupAutoallowHandler({ config, dataDir, getChat, getMembe
     fs.mkdirSync(dataDir, { recursive: true });
     fs.appendFileSync(ledgerPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
   };
-  const latestEventRecord = eventId => {
-    if (!eventId || !fs.existsSync(ledgerPath)) return null;
-    const rows = fs.readFileSync(ledgerPath, 'utf8').split('\n');
-    for (let i = rows.length - 1; i >= 0; i--) {
-      try { const row = JSON.parse(rows[i]); if (row.event_id === eventId) return row; } catch {}
-    }
-    return null;
+  const eventRecords = eventId => {
+    if (!eventId || !fs.existsSync(ledgerPath)) return [];
+    return fs.readFileSync(ledgerPath, 'utf8').split('\n').flatMap(line => {
+      try { const row = JSON.parse(line); return row.event_id === eventId ? [row] : []; } catch { return []; }
+    });
   };
   const process = async (event, eventId) => {
     const body = event?.event || event;
@@ -39,8 +37,12 @@ export function createGroupAutoallowHandler({ config, dataDir, getChat, getMembe
       append({ timestamp: now(), event_id: eventId || null, chat_id: null, operator_id: operatorId, result: 'missing_chat_id' });
       return { action: 'notify', reason: 'missing_chat_id' };
     }
-    const previous = latestEventRecord(eventId);
+    const previousRecords = eventRecords(eventId);
+    const previous = previousRecords.at(-1);
     if (previous && !String(previous.result).endsWith('_failed') && !String(previous.result).endsWith('_pending')) return { action: 'duplicate' };
+    const admissionCommitted = previousRecords.some(row => row.result === 'allow_failed' || row.result === 'allow'
+      || row.result === 'allow_notification_failed' || String(row.result).startsWith('allow_revoked')
+      || row.result === 'allow_revocation_pending' || row.result === 'allow_revocation_failed');
     let chat = null;
     let members = null;
     try {
@@ -62,6 +64,39 @@ export function createGroupAutoallowHandler({ config, dataDir, getChat, getMembe
       internal_count: internalCount,
       external_count: members?.members ? members.members.length - internalCount : null,
     };
+    const existingGroup = current.groups?.[chatId];
+    if (admissionCommitted) {
+      let outcome;
+      if (!existingGroup) {
+        outcome = 'allow_revoked';
+        record.revocation_source = 'current_config';
+      } else if (!decision.allow) {
+        const next = { ...current, groups: { ...current.groups } };
+        delete next.groups[chatId];
+        append({ ...record, result: 'allow_revocation_pending', revocation_source: 'membership_changed' });
+        if (!saveConfig(next)) {
+          append({ ...record, timestamp: now(), result: 'allow_revocation_failed', revocation_source: 'membership_changed' });
+          throw new Error('group_autoallow_revocation_failed');
+        }
+        outcome = 'allow_revoked_membership_changed';
+        record.revocation_source = 'membership_changed';
+      } else {
+        outcome = 'allow';
+      }
+      const ownerId = current.owner?.open_id || current.owner?.user_id;
+      const result = await notifyOwner({
+        chatId, groupName: chat?.chat?.name || '未知群', operatorId: operatorId || '未知',
+        internalCount: record.internal_count, externalCount: record.external_count,
+        approved: outcome === 'allow', outcome,
+        ownerId, ownerIdType: current.owner?.open_id ? 'open_id' : 'user_id',
+      });
+      if (!result?.success) {
+        append({ ...record, timestamp: now(), result: `${outcome}_failed` });
+        throw new Error('group_autoallow_owner_notification_failed');
+      }
+      append({ ...record, timestamp: now(), result: outcome });
+      return outcome === 'allow' ? { action: 'allow' } : { action: 'notify', reason: outcome };
+    }
     record.result = decision.allow ? 'allow_pending' : `${record.result}_pending`;
     // Write audit intent before changing access, so a ledger error cannot leave access open.
     append(record);
@@ -81,6 +116,7 @@ export function createGroupAutoallowHandler({ config, dataDir, getChat, getMembe
       chatId, groupName: chat?.chat?.name || '未知群', operatorId: operatorId || '未知',
       internalCount: record.internal_count, externalCount: record.external_count,
       approved: decision.allow && reason === 'allow_notification_pending',
+      outcome: decision.allow && reason === 'allow_notification_pending' ? 'allow' : 'pending',
       ownerId, ownerIdType: current.owner?.open_id ? 'open_id' : 'user_id',
     });
     if (!result?.success) {

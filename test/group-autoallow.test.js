@@ -52,11 +52,44 @@ test('distinct concurrent events preserve both groups and live disable wins', as
   assert.equal((await c).action, 'disabled'); assert.equal(value.groupAutoallow.enabled, false);
 });
 
-test('failed notification retries instead of becoming a duplicate', async () => {
-  const dataDir = makeDir(); let attempts = 0;
-  const handle = createGroupAutoallowHandler({ config: configFactory(), dataDir, getChat: chatLookup, getMembers: memberLookup, saveConfig: () => true, notifyOwner: async () => (++attempts === 1 ? { success: false } : { success: true }) });
+test('failed notification retry only resends after committed admission', async () => {
+  const dataDir = makeDir(); let attempts = 0; let saves = 0;
+  let value = { owner: { bound: true, open_id: 'owner' }, groups: {}, groupAutoallow: { enabled: true, internalTenantKeys: internals } };
+  const handle = createGroupAutoallowHandler({ config: () => value, dataDir, getChat: chatLookup, getMembers: memberLookup,
+    saveConfig: next => { saves++; value = next; return true; }, notifyOwner: async () => (++attempts === 1 ? { success: false } : { success: true }) });
   await assert.rejects(handle(event(), 'evt-retry'), /notification_failed/);
-  assert.equal((await handle(event(), 'evt-retry')).action, 'allow'); assert.equal(attempts, 2);
+  assert.equal((await handle(event(), 'evt-retry')).action, 'allow'); assert.equal(attempts, 2); assert.equal(saves, 1);
+});
+
+test('retry after administrator revocation does not restore group admission', async () => {
+  const dataDir = makeDir(); let attempts = 0; let saves = 0;
+  let value = { owner: { bound: true, open_id: 'owner' }, groups: {}, groupAutoallow: { enabled: true, internalTenantKeys: internals } };
+  const notices = [];
+  const handle = createGroupAutoallowHandler({ config: () => value, dataDir, getChat: chatLookup, getMembers: memberLookup,
+    saveConfig: next => { saves++; value = next; return true; }, notifyOwner: async info => { notices.push(info); return { success: ++attempts > 1 }; } });
+  await assert.rejects(handle(event(), 'evt-revoke'), /notification_failed/);
+  const revoked = { ...value, groups: {} }; value = revoked;
+  assert.deepEqual(await handle(event(), 'evt-revoke'), { action: 'notify', reason: 'allow_revoked' });
+  assert.deepEqual(value.groups, {}); assert.equal(saves, 1); assert.equal(notices[1].approved, false); assert.equal(notices[1].outcome, 'allow_revoked');
+  const rows = fs.readFileSync(path.join(dataDir, 'group-autoallow.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.at(-1).result, 'allow_revoked'); assert.equal(rows.at(-1).revocation_source, 'current_config');
+});
+
+test('retry with changed membership removes committed admission before notifying owner', async () => {
+  const dataDir = makeDir(); let attempts = 0; let saves = 0; let currentMembers = members;
+  let value = { owner: { bound: true, open_id: 'owner' }, groups: {}, groupAutoallow: { enabled: true, internalTenantKeys: internals } };
+  const notices = [];
+  const handle = createGroupAutoallowHandler({ config: () => value, dataDir, getChat: chatLookup,
+    getMembers: async () => ({ success: true, members: currentMembers }),
+    saveConfig: next => { saves++; value = next; return true; },
+    notifyOwner: async info => { notices.push(info); return { success: ++attempts > 1 }; } });
+  await assert.rejects(handle(event(), 'evt-membership'), /notification_failed/);
+  currentMembers = [...members, { tenantKey: 'outside' }];
+  assert.deepEqual(await handle(event(), 'evt-membership'), { action: 'notify', reason: 'allow_revoked_membership_changed' });
+  assert.equal(value.groups.chat, undefined); assert.equal(saves, 2); assert.equal(notices[1].approved, false);
+  assert.equal(notices[1].outcome, 'allow_revoked_membership_changed');
+  const rows = fs.readFileSync(path.join(dataDir, 'group-autoallow.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.at(-1).result, 'allow_revoked_membership_changed');
 });
 
 test('ledger failure occurs before config mutation', async () => {

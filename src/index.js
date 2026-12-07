@@ -198,11 +198,14 @@ const handleGroupAutoallow = createGroupAutoallowHandler({
     // Keep config mutation routed through the same atomic persistence layer.
     return saveConfig(next);
   },
-  notifyOwner: async ({ chatId, groupName, operatorId, internalCount, externalCount, approved, ownerId, ownerIdType }) => {
+  notifyOwner: async ({ chatId, groupName, operatorId, internalCount, externalCount, approved, outcome, ownerId, ownerIdType }) => {
     if (!ownerId) return { success: false, message: 'owner_id_missing' };
+    const status = outcome === 'allow_revoked' || outcome === 'allow_revoked_membership_changed'
+      ? '群机器人准入已撤销'
+      : approved ? '群机器人已自动放行' : '群机器人入群待确认';
     const summary = approved
-      ? `群机器人已自动放行：${groupName}\n群 ID：${chatId}\n模式：仅 @机器人触发\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`
-      : `群机器人入群待确认：${groupName}\n群 ID：${chatId}\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`;
+      ? `${status}：${groupName}\n群 ID：${chatId}\n模式：仅 @机器人触发\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`
+      : `${status}：${groupName}\n群 ID：${chatId}\n拉入人：${operatorId}\n内部人数：${internalCount ?? '未知'}\n外部/未知人数：${externalCount ?? '未知'}`;
     return sendMessage(ownerId, summary, ownerIdType, 'text');
   },
 });
