@@ -362,6 +362,38 @@ test('keeps a started stream pending after the main observation window', () => w
   assert.equal(persisted.mainTimeoutObservedAt, now);
 }));
 
+test('sweeps a stalled queued stream into a retryable terminal failure', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    queuedTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+
+  await stream.open({ requestId: 'assistant.feishu.queued-stalled', target: target() });
+  await stream.apply({
+    requestId: 'assistant.feishu.queued-stalled',
+    events: [eventFor('assistant.feishu.queued-stalled', 1, 'RunQueued')],
+  });
+  now = 2_001;
+
+  const swept = await stream.sweepExpired();
+  const state = JSON.parse(fs.readFileSync(
+    path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
+    'utf8',
+  ));
+
+  assert.equal(swept.expired, 1);
+  assert.equal(state.status, 'failed');
+  assert.equal(state.failureCode, 'RESPONSE_STREAM_TIMEOUT');
+  assert.equal(state.failureRetryable, true);
+  assert.equal((await stream.sweepExpired()).expired, 0);
+}));
+
 test('sweeps a stalled started stream into a retryable terminal failure', () => withState(async stateDirectory => {
   const { client } = createClient();
   let now = 1_000;
