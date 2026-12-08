@@ -504,6 +504,51 @@ test('timeout completion acknowledges only after its exact durable presence mark
   assert.deepEqual(acknowledgements, ['assistant.feishu.hash-1']);
 });
 
+test('timeout completion settles after the real marker consumer removes presence and marker before acknowledgement', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'zylos-feishu-presence-consumed-before-ack-'));
+  try {
+    const messageId = 'om-timeout-consumed';
+    const requestId = 'assistant.feishu.timeout-consumed';
+    const firstStore = openTypingDoneMarkerStore({ directory });
+    firstStore.beginAdding(messageId);
+    firstStore.registerActive({ messageId, reactionId: 'reaction-timeout-consumed' });
+    firstStore.mark(messageId);
+
+    const restartedStore = openTypingDoneMarkerStore({ directory });
+    const coordinator = createTypingPresenceCoordinator({
+      store: restartedStore,
+      async addReaction() { throw new Error('consumer must not add a reaction'); },
+      async removeReaction() { return { success: true }; },
+    });
+    const consumer = createTypingDoneMarkerConsumer({
+      markers: restartedStore,
+      remove: id => coordinator.finish(id),
+    });
+    assert.deepEqual(await consumer.drain(), { acknowledged: 1 });
+    assert.deepEqual(restartedStore.listActiveMessageIds(), []);
+    assert.deepEqual(restartedStore.claim(), []);
+
+    let pending = true;
+    const result = await persistTimeoutPresenceCompletions({
+      requestIds: [requestId],
+      activeMessageIds: [...restartedStore.listActiveMessageIds(), ...restartedStore.claim()],
+      requestIdForMessage: () => requestId,
+      mark() { throw new Error('no marker remains to write'); },
+      async acknowledge(id) {
+        assert.equal(id, requestId);
+        if (!pending) return false;
+        pending = false;
+        return true;
+      },
+      logger: { warn() {} },
+    });
+    assert.deepEqual(result, { settled: 1, unresolved: 0 });
+    assert.equal(pending, false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('timeout completion remains unresolved when acknowledgement does not persist', async () => {
   let marked = 0;
   const result = await persistTimeoutPresenceCompletions({

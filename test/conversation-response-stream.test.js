@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1619,6 +1620,75 @@ test('survives process restart and resumes from persisted sequence without dupli
     [1, 2],
   );
 }));
+
+for (const completionPath of ['RunCompleted', 'completeWithFullAnswer()']) {
+  test(`completed projection retries retain the original answer after a failed send via ${completionPath}`, () => withState(async stateDirectory => {
+    const { client, calls } = createClient();
+    let projectionUnavailable = true;
+    let answerSendFailures = 0;
+    const originalConvert = client.cardkit.v1.card.idConvert;
+    client.cardkit.v1.card.idConvert = async payload => {
+      if (projectionUnavailable) throw new Error('mock projection unavailable');
+      return originalConvert(payload);
+    };
+    const originalPatch = client.im.v1.message.patch;
+    client.im.v1.message.patch = async payload => {
+      if (projectionUnavailable) throw new Error('mock projection unavailable');
+      return originalPatch(payload);
+    };
+    for (const method of ['create', 'reply']) {
+      const originalSend = client.im.message[method];
+      client.im.message[method] = async payload => {
+        const content = JSON.parse(payload.data.content);
+        const isAnswer = content.body?.elements?.some(element => element.element_id === 'zylos_answer')
+          || content.text === 'EXPECTED_COMPLETE_ANSWER';
+        if (isAnswer && answerSendFailures > 0) {
+          answerSendFailures -= 1;
+          throw new Error('mock answer send failed once');
+        }
+        return originalSend(payload);
+      };
+    }
+
+    const requestId = `assistant.feishu.projection-retry-${completionPath === 'RunCompleted' ? 'canonical' : 'compat'}`;
+    const stream = createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } });
+    await stream.open({ requestId, target: target() });
+    if (completionPath === 'RunCompleted') {
+      await stream.apply({
+        requestId,
+        events: [eventFor(requestId, 1, 'RunCompleted', { output: 'EXPECTED_COMPLETE_ANSWER' })],
+      });
+    } else {
+      await stream.completeWithFullAnswer({ requestId, output: 'EXPECTED_COMPLETE_ANSWER' });
+    }
+    assert.equal(readPersistedState(stateDirectory).terminalProjectionPending, true);
+
+    projectionUnavailable = false;
+    answerSendFailures = 1;
+    const first = await createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } }).sweepExpired();
+    const afterFirst = readPersistedState(stateDirectory);
+    assert.equal(first.failed, 1);
+    assert.equal(afterFirst.output, 'EXPECTED_COMPLETE_ANSWER');
+    assert.equal(afterFirst.durableOutput, 'EXPECTED_COMPLETE_ANSWER');
+    assert.equal(afterFirst.terminalProjectionPending, true);
+
+    const second = await createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } }).sweepExpired();
+    const afterSecond = readPersistedState(stateDirectory);
+    const answers = calls.flatMap(([name, payload]) => {
+      if (!['send', 'reply'].includes(name)) return [];
+      const content = JSON.parse(payload.data.content);
+      const answer = content.body?.elements?.find(element => element.element_id === 'zylos_answer')?.content;
+      return answer === undefined ? [] : [answer];
+    });
+    assert.equal(second.failed, 0);
+    assert.deepEqual(answers, ['EXPECTED_COMPLETE_ANSWER']);
+    assert.equal(afterSecond.outputHash, createHash('sha256').update('EXPECTED_COMPLETE_ANSWER').digest('hex'));
+    assert.equal(afterSecond.durableOutput, undefined);
+    assert.equal(afterSecond.terminalProjectionPending, undefined);
+    const third = await createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } }).sweepExpired();
+    assert.equal(third.checked, 0);
+  }));
+}
 
 test('retries the same terminal projection when CardKit close fails after the content update', () => withState(async stateDirectory => {
   const { client, calls } = createClient();

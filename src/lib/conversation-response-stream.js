@@ -1648,9 +1648,9 @@ export function createConversationResponseStream({
           && state.terminalProjectionPending
           && ['completed', 'failed'].includes(state.status)
         ) {
-          state.output = state.durableOutput || '';
-          delete state.durableOutput;
+          state.output = state.durableOutput || state.output || '';
           await renderTerminal(state, 'terminal-repair');
+          delete state.durableOutput;
           delete state.terminalProjectionPending;
           compactTerminalState(state);
           save(state);

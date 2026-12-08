@@ -66,9 +66,22 @@ export async function persistTimeoutPresenceCompletions({
   let unresolved = 0;
   for (const requestId of requestIds) {
     const matches = activeMessageIds.filter(messageId => requestIdForMessage(messageId) === requestId);
-    if (matches.length !== 1) {
+    if (matches.length > 1) {
       unresolved += 1;
-      logger.warn?.('Timeout presence completion has no exact active message mapping', { requestId });
+      logger.warn?.('Timeout presence completion has multiple active message mappings', { requestId });
+      continue;
+    }
+    if (matches.length === 0) {
+      // The marker consumer may have already removed both durable marker files
+      // after clearing the reaction. With no mapping left, there is no pending
+      // presence work to retry; acknowledge the stream intent to stop retrying.
+      const acknowledged = await acknowledge(requestId);
+      if (acknowledged !== true) {
+        unresolved += 1;
+        logger.warn?.('Timeout presence completion without a mapping was not persisted', { requestId });
+        continue;
+      }
+      settled += 1;
       continue;
     }
     mark(matches[0]);
