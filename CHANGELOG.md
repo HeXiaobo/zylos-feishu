@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.202] - 2026-12-08
+
+### Fixed
+- **PM2 fork and cluster launches now pass the service entry check.** The entry guard uses PM2's `pm_exec_path` when available and compares canonical real paths, so PM2 wrapper arguments and symlinked entry paths do not trigger a restart loop. Importing `src/index.js` still throws the service-entry-point error.
+
 ### Fixed
 - **Trusted owner initialization no longer depends on the first private message.** The local `admin.js bind-owner <open_id> [name]` command configures an unbound owner and refuses to replace an existing one. Install and upgrade hooks now print the required local setup step; README and SKILL instructions no longer direct users to claim owner through an inbound DM.
 
