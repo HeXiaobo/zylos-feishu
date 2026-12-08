@@ -1093,12 +1093,14 @@ function getConversationResponseStream() {
 }
 
 const conversationResponseTimeoutSweep = setInterval(() => {
-  if (replyRefactorV1Enabled) return;
   const stream = getConversationResponseStream();
   stream.sweepExpired().then(async result => {
     await persistTimeoutPresenceCompletions({
       requestIds: result.presenceCompletionRequestIds ?? [],
-      activeMessageIds: typingDoneMarkers.listActiveMessageIds(),
+      activeMessageIds: [...new Set([
+        ...typingDoneMarkers.listActiveMessageIds(),
+        ...typingDoneMarkers.claim(),
+      ])].sort(),
       requestIdForMessage: assistantRequestId,
       mark: messageId => typingDoneMarkers.mark(messageId),
       acknowledge: requestId => stream.acknowledgePresenceCompletion(requestId),

@@ -58,14 +58,13 @@ function makeContext(kind, send) {
   };
 }
 
-test('DM failure notice retries after an undelivered send with the same UUID', async () => {
+test('DM failure notice retry immediately reuses the released reservation after a send error', async () => {
   const run = makeContext('dm', async attempt => {
     if (attempt === 1) throw new Error('mock transient network failure');
     return true;
   });
 
   await run.callback();
-  run.advance(31_000);
   await run.callback();
 
   assert.equal(run.attempts.length, 2);
@@ -74,21 +73,20 @@ test('DM failure notice retries after an undelivered send with the same UUID', a
   assert.equal(run.settled.length, 2);
 });
 
-test('group undelivered notice releases request and conversation claims', async () => {
+test('group failure notice releases the same request immediately, then applies cooldown after delivery', async () => {
   const run = makeContext('group', async attempt => attempt === 1 ? false : true);
 
+  await run.callback();
   await run.callback();
   run.context.assistantRequest = { requestId: 'req-2' };
   run.context.messageId = 'om_2';
   await run.callback();
   run.advance(31_000);
-  run.context.assistantRequest = { requestId: 'req-1' };
-  run.context.messageId = 'om_1';
   await run.callback();
 
   assert.equal(run.attempts.length, 3);
   assert.equal(run.delivered.length, 2);
-  assert.equal(run.attempts[0], run.attempts[2]);
-  assert.notEqual(run.attempts[0], run.attempts[1]);
-  assert.equal(run.settled.length, 3);
+  assert.equal(run.attempts[0], run.attempts[1]);
+  assert.notEqual(run.attempts[0], run.attempts[2]);
+  assert.equal(run.settled.length, 4);
 });

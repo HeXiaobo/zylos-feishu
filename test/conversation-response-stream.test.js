@@ -363,6 +363,74 @@ test('keeps a started stream pending after the main observation window', () => w
   assert.equal(persisted.mainTimeoutObservedAt, now);
 }));
 
+test('queued timeout observation cannot fail a run that starts before timeout settlement', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const requestId = 'assistant.feishu.queued-start-race';
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    queuedTimeoutMs: 1_000,
+    mainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+  await stream.open({ requestId, target: target() });
+  await stream.apply({ requestId, events: [eventFor(requestId, 1, 'RunQueued')] });
+  now = 2_001;
+  assert.equal((await stream.apply({ requestId, events: [] })).reason, 'queued_timeout_observed');
+  await stream.apply({ requestId, events: [eventFor(requestId, 2, 'RunStarted')] });
+  const failed = await stream.fail({ requestId, failureCode: 'RESPONSE_STREAM_TIMEOUT' });
+  assert.equal(failed.reason, 'timeout_activity_observed');
+  const state = fs.readdirSync(stateDirectory)
+    .filter(name => name.endsWith('.json'))
+    .map(name => JSON.parse(fs.readFileSync(path.join(stateDirectory, name), 'utf8')))
+    .find(value => value.requestId === requestId);
+  assert.equal(state.status, 'started');
+}));
+
+test('recent output delta restarts the main observation window and task streams stay observation-only', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    taskMainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+  await stream.open({ requestId: 'assistant.feishu.active-output', target: target() });
+  await stream.apply({
+    requestId: 'assistant.feishu.active-output',
+    events: [eventFor('assistant.feishu.active-output', 1, 'RunStarted')],
+  });
+  now = 1_999;
+  await stream.apply({
+    requestId: 'assistant.feishu.active-output',
+    events: [eventFor('assistant.feishu.active-output', 2, 'OutputDelta', { delta: 'partial' })],
+  });
+  now = 2_001;
+  await stream.sweepExpired();
+  assert.equal(readPersistedState(stateDirectory).status, 'started');
+
+  await stream.open({ requestId: 'assistant.feishu.task-observation', target: target(), streamKind: 'task' });
+  await stream.apply({
+    requestId: 'assistant.feishu.task-observation',
+    events: [eventFor('assistant.feishu.task-observation', 1, 'RunStarted')],
+  });
+  now = 10_000;
+  await stream.sweepExpired();
+  const taskState = fs.readdirSync(stateDirectory)
+    .filter(name => name.endsWith('.json'))
+    .map(name => JSON.parse(fs.readFileSync(path.join(stateDirectory, name), 'utf8')))
+    .find(state => state.requestId === 'assistant.feishu.task-observation');
+  assert.ok(taskState);
+  assert.equal(taskState.status, 'started');
+}));
+
 test('sweeps a stalled queued stream into a retryable terminal failure', () => withState(async stateDirectory => {
   const { client } = createClient();
   let now = 1_000;

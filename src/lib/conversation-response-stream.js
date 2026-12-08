@@ -849,7 +849,7 @@ export function createConversationResponseStream({
       data: {
         card: { type: 'card_json', data: JSON.stringify(card) },
         sequence,
-        uuid: stableToken(state.requestId, `${purpose}:${cardState.part}:${sequence}`),
+        uuid: stableToken(state.requestId, `card-update:${cardState.part}:${sequence}`),
       },
     }), 'Feishu response card update');
     cardState.rendered = card;
@@ -869,7 +869,7 @@ export function createConversationResponseStream({
             },
           }),
           sequence,
-          uuid: stableToken(state.requestId, `${purpose}:${cardState.part}:${sequence}`),
+          uuid: stableToken(state.requestId, `card-close:${cardState.part}:${sequence}`),
         },
       }), 'Feishu response card close');
     }
@@ -1650,8 +1650,8 @@ export function createConversationResponseStream({
         ) {
           state.output = state.durableOutput || '';
           delete state.durableOutput;
-          delete state.terminalProjectionPending;
           await renderTerminal(state, 'terminal-repair');
+          delete state.terminalProjectionPending;
           compactTerminalState(state);
           save(state);
           return {
@@ -1742,6 +1742,8 @@ export function createConversationResponseStream({
             }
             if (event.type === 'OutputDelta') {
               state.output += event.payload.delta;
+              state.lastOutputAt = clock();
+              delete state.mainTimeoutObservedAt;
               containsDelta = true;
             }
             if (event.type === 'RunCompleted') {
@@ -1800,7 +1802,7 @@ export function createConversationResponseStream({
           };
         }
         const mainElapsed = state.status === 'started'
-          ? clock() - state.mainStartedAt
+          ? clock() - Math.max(state.mainStartedAt, state.lastOutputAt || state.mainStartedAt)
           : 0;
         const mainWindowMs = state.kind === 'task' ? taskMainTimeoutMs : mainTimeoutMs;
         const mainTimedOut = state.status === 'started' && mainElapsed >= mainWindowMs;
@@ -1870,7 +1872,13 @@ export function createConversationResponseStream({
           state.compatibilityTerminal = false;
           delete state.durableOutput;
           if (sameTerminal) {
-            delete state.terminalProjectionPending;
+            if (state.terminalProjectionPending === true) {
+              state.output = canonicalOutput;
+              delete state.durableOutput;
+              await renderTerminal(state, 'canonical-terminal-repair');
+              delete state.terminalProjectionPending;
+              compactTerminalState(state);
+            }
             save(state);
             return { handled: true, replayed: false, status: state.status };
           }
@@ -1927,7 +1935,7 @@ export function createConversationResponseStream({
         if (state.presenceCompletionPending === true) {
           presenceCompletionRequestIds.add(state.requestId);
         }
-        const timeoutCandidate = ['queued', 'started'].includes(state.status);
+        const timeoutCandidate = state.kind !== 'task' && ['queued', 'started'].includes(state.status);
         const pendingTerminalRepair = ['completed', 'failed'].includes(state.status)
           && (state.terminalRenderPending === true || state.terminalProjectionPending === true);
         const pendingStatusCleanup = state.status === 'completed'
@@ -1944,12 +1952,12 @@ export function createConversationResponseStream({
               result?.reason === 'queued_timeout_observed'
               || result?.reason === 'main_timeout_observed'
             ) {
-              await stream.fail({
+              const timeoutResult = await stream.fail({
                 requestId: state.requestId,
                 retryable: true,
                 failureCode: 'RESPONSE_STREAM_TIMEOUT',
               });
-              expired += 1;
+              if (timeoutResult?.handled === true) expired += 1;
             }
           }
         } catch (error) {
@@ -2013,10 +2021,20 @@ export function createConversationResponseStream({
       try {
         if (failureCode === 'RESPONSE_STREAM_TIMEOUT') {
           const state = load(id);
-          if (state && ['queued', 'started'].includes(state.status)) {
-            state.presenceCompletionPending = true;
-            save(state);
+          if (!state || state.kind === 'task' || !['queued', 'started'].includes(state.status)) {
+            return { handled: false, reason: 'timeout_state_changed' };
           }
+          const queuedWindowMs = state.kind === 'task' ? taskQueuedTimeoutMs : queuedTimeoutMs;
+          const mainWindowMs = state.kind === 'task' ? taskMainTimeoutMs : mainTimeoutMs;
+          const elapsed = state.status === 'queued'
+            ? clock() - state.queuedAt
+            : clock() - Math.max(state.mainStartedAt, state.lastOutputAt || state.mainStartedAt);
+          const timeoutWindowMs = state.status === 'queued' ? queuedWindowMs : mainWindowMs;
+          if (!Number.isSafeInteger(elapsed) || elapsed < timeoutWindowMs) {
+            return { handled: false, reason: 'timeout_activity_observed' };
+          }
+          state.presenceCompletionPending = true;
+          save(state);
         }
         return await terminalCompatibility(
           id,

@@ -495,13 +495,27 @@ test('timeout completion acknowledges only after its exact durable presence mark
       assert.equal(messageId, 'om-timeout-1');
       if (markerAttempts === 1) throw new Error('marker disk full');
     },
-    async acknowledge(requestId) { acknowledgements.push(requestId); },
+    async acknowledge(requestId) { acknowledgements.push(requestId); return true; },
   };
 
   await assert.rejects(persistTimeoutPresenceCompletions(input), /marker disk full/);
   assert.deepEqual(acknowledgements, []);
   assert.deepEqual(await persistTimeoutPresenceCompletions(input), { settled: 1, unresolved: 0 });
   assert.deepEqual(acknowledgements, ['assistant.feishu.hash-1']);
+});
+
+test('timeout completion remains unresolved when acknowledgement does not persist', async () => {
+  let marked = 0;
+  const result = await persistTimeoutPresenceCompletions({
+    requestIds: ['assistant.feishu.hash-2'],
+    activeMessageIds: ['om-timeout-2'],
+    requestIdForMessage: () => 'assistant.feishu.hash-2',
+    mark() { marked += 1; },
+    async acknowledge() { return false; },
+    logger: { warn() {} },
+  });
+  assert.deepEqual(result, { settled: 0, unresolved: 1 });
+  assert.equal(marked, 1);
 });
 
 function silentDelivery({ type = 'RunCompleted', sequence = 1, output = 'done' } = {}) {

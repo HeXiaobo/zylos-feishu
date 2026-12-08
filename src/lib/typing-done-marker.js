@@ -72,7 +72,12 @@ export async function persistTimeoutPresenceCompletions({
       continue;
     }
     mark(matches[0]);
-    await acknowledge(requestId);
+    const acknowledged = await acknowledge(requestId);
+    if (acknowledged !== true) {
+      unresolved += 1;
+      logger.warn?.('Timeout presence completion acknowledgement was not persisted', { requestId });
+      continue;
+    }
     settled += 1;
   }
   return { settled, unresolved };
