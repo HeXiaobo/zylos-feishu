@@ -1919,30 +1919,38 @@ export function createConversationResponseStream({
       let checked = 0;
       let expired = 0;
       let failed = 0;
-      const presenceCompletionRequestIds = [];
+      const presenceCompletionRequestIds = new Set();
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
         const state = readState(path.join(stateDirectory, entry.name));
         if (!state) continue;
         if (state.presenceCompletionPending === true) {
-          presenceCompletionRequestIds.push(state.requestId);
+          presenceCompletionRequestIds.add(state.requestId);
         }
-        if (!['queued', 'started'].includes(state.status)
-          && !(state.status === 'completed' && state.statusCleanup?.status === 'pending'
-            && state.statusCleanup.retryAt <= clock())) continue;
+        const timeoutCandidate = ['queued', 'started'].includes(state.status);
+        const pendingTerminalRepair = ['completed', 'failed'].includes(state.status)
+          && (state.terminalRenderPending === true || state.terminalProjectionPending === true);
+        const pendingStatusCleanup = state.status === 'completed'
+          && state.statusCleanup?.status === 'pending'
+          && state.statusCleanup.retryAt <= clock();
+        if (!timeoutCandidate && !pendingTerminalRepair && !pendingStatusCleanup) continue;
         checked += 1;
         try {
-          const result = await stream.apply({ requestId: state.requestId, events: [] });
-          if (
-            result?.reason === 'queued_timeout_observed'
-            || result?.reason === 'main_timeout_observed'
-          ) {
-            await stream.fail({
-              requestId: state.requestId,
-              retryable: true,
-              failureCode: 'RESPONSE_STREAM_TIMEOUT',
-            });
-            expired += 1;
+          if (pendingTerminalRepair || pendingStatusCleanup) {
+            await stream.apply({ requestId: state.requestId, events: [] });
+          } else {
+            const result = await stream.apply({ requestId: state.requestId, events: [] });
+            if (
+              result?.reason === 'queued_timeout_observed'
+              || result?.reason === 'main_timeout_observed'
+            ) {
+              await stream.fail({
+                requestId: state.requestId,
+                retryable: true,
+                failureCode: 'RESPONSE_STREAM_TIMEOUT',
+              });
+              expired += 1;
+            }
           }
         } catch (error) {
           failed += 1;
@@ -1950,13 +1958,17 @@ export function createConversationResponseStream({
             requestId: state.requestId,
             error: error.message,
           });
+        } finally {
+          if (load(state.requestId)?.presenceCompletionPending === true) {
+            presenceCompletionRequestIds.add(state.requestId);
+          }
         }
       }
       return {
         checked,
         expired,
         failed,
-        presenceCompletionRequestIds: [...new Set(presenceCompletionRequestIds)].sort(),
+        presenceCompletionRequestIds: [...presenceCompletionRequestIds].sort(),
       };
     },
 
@@ -1999,6 +2011,13 @@ export function createConversationResponseStream({
       const id = requireText(requestId, 'requestId');
       const release = await acquireRequestLock(id);
       try {
+        if (failureCode === 'RESPONSE_STREAM_TIMEOUT') {
+          const state = load(id);
+          if (state && ['queued', 'started'].includes(state.status)) {
+            state.presenceCompletionPending = true;
+            save(state);
+          }
+        }
         return await terminalCompatibility(
           id,
           '',

@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createConversationResponseStream } from '../src/lib/conversation-response-stream.js';
+import { persistTimeoutPresenceCompletions } from '../src/lib/typing-done-marker.js';
 
 function eventFor(requestId, sequence, type, payload = {}) {
   return {
@@ -425,6 +426,84 @@ test('sweeps a stalled started stream into a retryable terminal failure', () => 
   assert.equal((await stream.sweepExpired()).expired, 0);
 }));
 
+test('sweep retries a failed timeout terminal render after the send recovers', () => withState(async stateDirectory => {
+  const { client } = createClient({ conversion: false });
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    preferPlainPlaceholder: true,
+    logger: { warn() {} },
+  });
+  const requestId = 'assistant.feishu.timeout-send-retry';
+
+  await stream.open({ requestId, target: target() });
+  await stream.apply({ requestId, events: [eventFor(requestId, 1, 'RunStarted')] });
+  const originalCreate = client.im.message.create;
+  let failOnce = true;
+  client.im.message.create = async payload => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('mock transient terminal send failure');
+    }
+    return originalCreate(payload);
+  };
+  now = 2_001;
+
+  const first = await stream.sweepExpired();
+  const afterFirst = readPersistedState(stateDirectory);
+  assert.equal(first.failed, 1);
+  assert.equal(afterFirst.status, 'failed');
+  assert.equal(afterFirst.terminalRenderPending, true);
+
+  const second = await stream.sweepExpired();
+  const afterSecond = readPersistedState(stateDirectory);
+  assert.equal(second.checked, 1);
+  assert.equal(afterSecond.status, 'failed');
+  assert.equal(afterSecond.terminalRenderPending, undefined);
+}));
+
+test('timeout failure persists typing completion until the done marker is written', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+  const requestId = 'assistant.feishu.timeout-presence';
+  await stream.open({ requestId, target: target() });
+  await stream.apply({ requestId, events: [eventFor(requestId, 1, 'RunStarted')] });
+  now = 2_001;
+
+  const swept = await stream.sweepExpired();
+  const afterSweep = readPersistedState(stateDirectory);
+  assert.deepEqual(swept.presenceCompletionRequestIds, [requestId]);
+  assert.equal(afterSweep.presenceCompletionPending, true);
+
+  const calls = [];
+  const result = await persistTimeoutPresenceCompletions({
+    requestIds: swept.presenceCompletionRequestIds,
+    activeMessageIds: ['om_timeout'],
+    requestIdForMessage: () => requestId,
+    mark: messageId => calls.push(`mark:${messageId}`),
+    acknowledge: async id => {
+      calls.push(`ack:${id}`);
+      return stream.acknowledgePresenceCompletion(id);
+    },
+    logger: { warn() {} },
+  });
+  assert.deepEqual(result, { settled: 1, unresolved: 0 });
+  assert.deepEqual(calls, [`mark:om_timeout`, `ack:${requestId}`]);
+  assert.equal(readPersistedState(stateDirectory).presenceCompletionPending, undefined);
+}));
+
 test('sweeps a started stream into an observation without closing the response', () => withState(async stateDirectory => {
   const { client, calls } = createClient();
   let now = 1_000;
@@ -450,12 +529,12 @@ test('sweeps a started stream into an observation without closing the response',
     checked: 1,
     expired: 1,
     failed: 0,
-    presenceCompletionRequestIds: [],
+    presenceCompletionRequestIds: ['assistant.feishu.om_1'],
   });
   const retry = await stream.sweepExpired();
   assert.equal(retry.expired, 0, 'terminalized streams are excluded from later sweeps');
-  assert.deepEqual(retry.presenceCompletionRequestIds, []);
-  assert.equal(await stream.acknowledgePresenceCompletion('assistant.feishu.om_1'), false);
+  assert.deepEqual(retry.presenceCompletionRequestIds, ['assistant.feishu.om_1']);
+  assert.equal(await stream.acknowledgePresenceCompletion('assistant.feishu.om_1'), true);
   const persisted = JSON.parse(fs.readFileSync(
     path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
     'utf8',

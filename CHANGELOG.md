@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Failure notice dedupe reservations are committed only after delivery; failed sends release the request and conversation reservation for a same-UUID retry.
+- Response stream sweeps retry pending terminal renders and persist typing-done cleanup intent until its marker is written.
+
 ## [0.4.202] - 2026-12-08
 
 ### Fixed

@@ -113,7 +113,7 @@ import {
 import { decideTaskActionFailure } from './lib/task-action-failure-policy.js';
 import {
   createFailureNoticeDeduper,
-  createFailureNoticeUuid,
+  sendDeduplicatedFailureNotice,
 } from './lib/reply-failure-notice-dedupe.js';
 import {
   createMemberAccessPolicy,
@@ -2539,21 +2539,20 @@ async function handleMessage(data, metadata = {}) {
       if (assistantRequest) {
         presented = await failConversationResponse(assistantRequest);
       }
-      if (!presented && failureNoticeDeduper.claim({
-        requestId: assistantRequest?.requestId || messageId,
-        conversationId: `${chatId}:${threadId || rootId || parentId || 'chat'}`,
-      })) {
+      if (!presented) {
         const conversationId = `${chatId}:${threadId || rootId || parentId || 'chat'}`;
         const requestId = assistantRequest?.requestId || messageId;
         try {
-          presented = await sendThreadAwareMessage(
-            chatId,
-            '处理未完成，请稍后重试。',
-            {
-              chatType, rootId, parentId, messageId,
-              uuid: createFailureNoticeUuid({ requestId, conversationId }),
-            },
-          );
+          presented = await sendDeduplicatedFailureNotice({
+            deduper: failureNoticeDeduper,
+            requestId,
+            conversationId,
+            send: uuid => sendThreadAwareMessage(
+              chatId,
+              '处理未完成，请稍后重试。',
+              { chatType, rootId, parentId, messageId, uuid },
+            ),
+          });
         } catch (error) {
           console.error('[feishu] reject reply failed:', error.message);
         }
@@ -2738,21 +2737,20 @@ async function handleMessage(data, metadata = {}) {
       if (assistantRequest) {
         presented = await failConversationResponse(assistantRequest);
       }
-      if (!presented && failureNoticeDeduper.claim({
-        requestId: assistantRequest?.requestId || messageId,
-        conversationId: `${chatId}:${threadId || rootId || parentId || 'chat'}`,
-      })) {
+      if (!presented) {
         const conversationId = `${chatId}:${threadId || rootId || parentId || 'chat'}`;
         const requestId = assistantRequest?.requestId || messageId;
         try {
-          presented = await sendThreadAwareMessage(
-            chatId,
-            '处理未完成，请稍后重试。',
-            {
-              chatType, rootId, parentId, messageId, threadId,
-              uuid: createFailureNoticeUuid({ requestId, conversationId }),
-            },
-          );
+          presented = await sendDeduplicatedFailureNotice({
+            deduper: failureNoticeDeduper,
+            requestId,
+            conversationId,
+            send: uuid => sendThreadAwareMessage(
+              chatId,
+              '处理未完成，请稍后重试。',
+              { chatType, rootId, parentId, messageId, threadId, uuid },
+            ),
+          });
         } catch (error) {
           console.error('[feishu] reject reply failed:', error.message);
         }

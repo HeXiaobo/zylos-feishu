@@ -26,24 +26,78 @@ export function createFailureNoticeDeduper({
     throw new TypeError('dedupeMs must be an integer no smaller than cooldownMs');
   }
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
-  const claims = new Map();
+  const requests = new Map();
+  const conversations = new Map();
+
+  function prune(map, now) {
+    for (const [key, entry] of map) {
+      if (entry.state === 'sent' && entry.expiresAt <= now) map.delete(key);
+    }
+  }
 
   return Object.freeze({
     claim({ requestId, conversationId } = {}) {
       const request = requireText(requestId, 'requestId');
       const conversation = requireText(conversationId, 'conversationId');
       const now = clock();
-      for (const [key, expiresAt] of claims) {
-        if (expiresAt <= now) claims.delete(key);
-      }
-      const requestKey = `request:${conversation}:${request}`;
-      const conversationKey = `conversation:${conversation}`;
-      if ((claims.get(requestKey) ?? 0) > now || (claims.get(conversationKey) ?? 0) > now) {
-        return false;
-      }
-      claims.set(requestKey, now + dedupeMs);
-      claims.set(conversationKey, now + cooldownMs);
-      return true;
+      prune(requests, now);
+      prune(conversations, now);
+      const requestKey = `${conversation}:${request}`;
+      if (requests.has(requestKey) || conversations.has(conversation)) return null;
+
+      const token = Object.freeze({});
+      requests.set(requestKey, { state: 'pending', token });
+      conversations.set(conversation, { state: 'pending', token });
+      let finalized = false;
+
+      return Object.freeze({
+        commit() {
+          if (finalized) return false;
+          finalized = true;
+          if (requests.get(requestKey)?.token !== token
+            || conversations.get(conversation)?.token !== token) return false;
+          const committedAt = clock();
+          requests.set(requestKey, { state: 'sent', expiresAt: committedAt + dedupeMs });
+          conversations.set(conversation, { state: 'sent', expiresAt: committedAt + cooldownMs });
+          return true;
+        },
+        release() {
+          if (finalized) return false;
+          finalized = true;
+          if (requests.get(requestKey)?.token === token) requests.delete(requestKey);
+          if (conversations.get(conversation)?.token === token) conversations.delete(conversation);
+          return true;
+        },
+      });
     },
   });
+}
+
+export async function sendDeduplicatedFailureNotice({
+  deduper,
+  requestId,
+  conversationId,
+  send,
+} = {}) {
+  if (!deduper || typeof deduper.claim !== 'function') {
+    throw new TypeError('deduper must provide claim()');
+  }
+  if (typeof send !== 'function') throw new TypeError('send must be a function');
+  const request = requireText(requestId, 'requestId');
+  const conversation = requireText(conversationId, 'conversationId');
+  const reservation = deduper.claim({ requestId: request, conversationId: conversation });
+  if (!reservation) return false;
+
+  try {
+    const delivered = await send(createFailureNoticeUuid({ requestId: request, conversationId: conversation }));
+    if (delivered === true) {
+      reservation.commit();
+      return true;
+    }
+    reservation.release();
+    return false;
+  } catch (error) {
+    reservation.release();
+    throw error;
+  }
 }
