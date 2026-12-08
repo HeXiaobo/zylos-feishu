@@ -386,7 +386,7 @@ function gitFile(root, ref, filename) {
   return git(root, ['show', `${ref}:${filename}`], true);
 }
 
-function compareWithBase(root, ref, current, failures) {
+function compareWithBase(root, ref, current, failures, branch) {
   if (!ref) {
     failures.push('functional branch requires a resolvable base ref (use --base or ZYLOS_GOVERNANCE_BASE)');
     return;
@@ -402,6 +402,13 @@ function compareWithBase(root, ref, current, failures) {
     failures.push(`base ref ${ref} has no valid package.json version`);
     return;
   }
+
+  // A semantic version suffix explicitly opts this functional branch into a version bump.
+  // validateReleaseMetadata has already checked that every release metadata file agrees.
+  const explicitBranchVersion = /-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/.exec(
+    normalizeBranch(branch),
+  )?.[1];
+  if (explicitBranchVersion && current.values.package === explicitBranchVersion) return;
 
   if (current.values.package !== baseValues.package) {
     failures.push(
@@ -998,7 +1005,7 @@ export function runGovernance({
   if (!FULL_SHA.test(headSha || '')) failures.push('current HEAD must be a complete 40-character SHA');
 
   if (normalizedMode === 'check') {
-    if (branchClass === 'functional') compareWithBase(root, selectedBase, metadata, failures);
+    if (branchClass === 'functional') compareWithBase(root, selectedBase, metadata, failures, resolvedBranch);
   } else {
     if (!['protected', 'release'].includes(branchClass)) {
       failures.push(`${normalizedMode} mode is not allowed from ${branchClass} branch ${resolvedBranch || '(detached HEAD)'}`);
