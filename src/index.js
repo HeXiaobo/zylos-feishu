@@ -112,6 +112,10 @@ import {
 } from './lib/task-entry.js';
 import { decideTaskActionFailure } from './lib/task-action-failure-policy.js';
 import {
+  createFailureNoticeDeduper,
+  createFailureNoticeUuid,
+} from './lib/reply-failure-notice-dedupe.js';
+import {
   createMemberAccessPolicy,
   decideLegacyDmAccess,
   normalizeOptionalIdentityId,
@@ -253,6 +257,7 @@ const INTERNAL_SECRET = crypto.randomUUID();
 const taskV2Enabled = isTaskV2Enabled(process.env);
 const replyRefactorV1Enabled = replyRefactorEnabled(process.env);
 const LEGACY_INBOUND_MAX_ATTEMPTS = 5;
+const failureNoticeDeduper = createFailureNoticeDeduper();
 registerSecrets(INTERNAL_SECRET, getCredentials().app_secret, config.bot?.encrypt_key, config.bot?.verification_token);
 // Persist token to file so send.js (spawned by C4 in a separate process tree) can read it
 const TOKEN_FILE = path.join(DATA_DIR, '.internal-token');
@@ -2534,18 +2539,26 @@ async function handleMessage(data, metadata = {}) {
       if (assistantRequest) {
         presented = await failConversationResponse(assistantRequest);
       }
-      if (!presented) {
+      if (!presented && failureNoticeDeduper.claim({
+        requestId: assistantRequest?.requestId || messageId,
+        conversationId: `${chatId}:${threadId || rootId || parentId || 'chat'}`,
+      })) {
+        const conversationId = `${chatId}:${threadId || rootId || parentId || 'chat'}`;
+        const requestId = assistantRequest?.requestId || messageId;
         try {
           presented = await sendThreadAwareMessage(
             chatId,
             '处理未完成，请稍后重试。',
-            { chatType, rootId, parentId, messageId },
+            {
+              chatType, rootId, parentId, messageId,
+              uuid: createFailureNoticeUuid({ requestId, conversationId }),
+            },
           );
         } catch (error) {
           console.error('[feishu] reject reply failed:', error.message);
         }
       }
-      if (presented) await settleTypingIndicator(messageId);
+      await settleTypingIndicator(messageId);
     };
 
     // Handle images (lazy download: only when message is being sent to C4)
@@ -2725,18 +2738,26 @@ async function handleMessage(data, metadata = {}) {
       if (assistantRequest) {
         presented = await failConversationResponse(assistantRequest);
       }
-      if (!presented) {
+      if (!presented && failureNoticeDeduper.claim({
+        requestId: assistantRequest?.requestId || messageId,
+        conversationId: `${chatId}:${threadId || rootId || parentId || 'chat'}`,
+      })) {
+        const conversationId = `${chatId}:${threadId || rootId || parentId || 'chat'}`;
+        const requestId = assistantRequest?.requestId || messageId;
         try {
           presented = await sendThreadAwareMessage(
             chatId,
             '处理未完成，请稍后重试。',
-            { chatType, rootId, parentId, messageId, threadId },
+            {
+              chatType, rootId, parentId, messageId, threadId,
+              uuid: createFailureNoticeUuid({ requestId, conversationId }),
+            },
           );
         } catch (error) {
           console.error('[feishu] reject reply failed:', error.message);
         }
       }
-      if (presented) await settleTypingIndicator(messageId);
+      await settleTypingIndicator(messageId);
     };
 
     if (smartNoMention) {

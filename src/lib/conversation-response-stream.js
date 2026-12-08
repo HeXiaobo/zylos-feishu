@@ -1065,7 +1065,7 @@ export function createConversationResponseStream({
     delete state.terminalRenderPending;
   }
 
-  async function terminalCompatibility(requestId, output, status, phase) {
+  async function terminalCompatibility(requestId, output, status, phase, failureCode = null, failureRetryable = null) {
     const state = load(requestId);
     if (!state) return { handled: false, reason: 'stream_not_found' };
     if (state.mode === 'delivery_pending') await finishOpening(state);
@@ -1088,6 +1088,10 @@ export function createConversationResponseStream({
       state.output = output;
       state.status = status;
       state.phase = phase;
+      if (status === 'failed') {
+        state.failureCode = failureCode;
+        state.failureRetryable = failureRetryable === true;
+      }
       clearTransientProcess(state);
       state.compatibilityTerminal = true;
       state.durableOutput = output;
@@ -1107,6 +1111,10 @@ export function createConversationResponseStream({
     state.output = output;
     state.status = status;
     state.phase = phase;
+    if (status === 'failed') {
+      state.failureCode = failureCode;
+      state.failureRetryable = failureRetryable === true;
+    }
     clearTransientProcess(state);
     state.compatibilityTerminal = true;
     await renderTerminal(state, 'compatibility-terminal');
@@ -1928,7 +1936,14 @@ export function createConversationResponseStream({
           if (
             result?.reason === 'queued_timeout_observed'
             || result?.reason === 'main_timeout_observed'
-          ) expired += 1;
+          ) {
+            await stream.fail({
+              requestId: state.requestId,
+              retryable: true,
+              failureCode: 'RESPONSE_STREAM_TIMEOUT',
+            });
+            expired += 1;
+          }
         } catch (error) {
           failed += 1;
           logger.warn?.('Response stream timeout sweep failed', {
@@ -1980,7 +1995,7 @@ export function createConversationResponseStream({
       }
     },
 
-    async fail({ requestId, retryable = true } = {}) {
+    async fail({ requestId, retryable = true, failureCode = null } = {}) {
       const id = requireText(requestId, 'requestId');
       const release = await acquireRequestLock(id);
       try {
@@ -1989,6 +2004,8 @@ export function createConversationResponseStream({
           '',
           'failed',
           retryable ? RETRYABLE_FAILURE_PHASE : NON_RETRYABLE_FAILURE_PHASE,
+          typeof failureCode === 'string' ? failureCode : null,
+          retryable,
         );
       } finally {
         release();
