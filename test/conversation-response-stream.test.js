@@ -362,6 +362,37 @@ test('keeps a started stream pending after the main observation window', () => w
   assert.equal(persisted.mainTimeoutObservedAt, now);
 }));
 
+test('sweeps a stalled started stream into a retryable terminal failure', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+
+  await stream.open({ requestId: 'assistant.feishu.stalled', target: target() });
+  await stream.apply({
+    requestId: 'assistant.feishu.stalled',
+    events: [eventFor('assistant.feishu.stalled', 1, 'RunStarted')],
+  });
+  now = 2_001;
+
+  const swept = await stream.sweepExpired();
+  const state = JSON.parse(fs.readFileSync(
+    path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
+    'utf8',
+  ));
+
+  assert.equal(swept.expired, 1);
+  assert.equal(state.status, 'failed');
+  assert.equal(state.failureRetryable, true);
+  assert.equal((await stream.sweepExpired()).expired, 0);
+}));
+
 test('sweeps a started stream into an observation without closing the response', () => withState(async stateDirectory => {
   const { client, calls } = createClient();
   let now = 1_000;
@@ -390,13 +421,16 @@ test('sweeps a started stream into an observation without closing the response',
     presenceCompletionRequestIds: [],
   });
   const retry = await stream.sweepExpired();
+  assert.equal(retry.expired, 0, 'terminalized streams are excluded from later sweeps');
   assert.deepEqual(retry.presenceCompletionRequestIds, []);
   assert.equal(await stream.acknowledgePresenceCompletion('assistant.feishu.om_1'), false);
-  assert.deepEqual((await stream.sweepExpired()).presenceCompletionRequestIds, []);
-  const currentCard = JSON.parse(calls.filter(([name]) => name === 'update').at(-1)[1].data.card.data);
-  assert.equal(cardElement(currentCard, 'zylos_answer'), undefined, 'no answer cards exist before completion');
-  assert.equal(cardElement(currentCard, 'zylos_progress').header.title.content, '思考中');
-  assert.doesNotMatch(JSON.stringify(currentCard), /本次处理未完成|本次回复未生成|重新发送/);
+  const persisted = JSON.parse(fs.readFileSync(
+    path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
+    'utf8',
+  ));
+  assert.equal(persisted.status, 'failed');
+  assert.equal(persisted.failureCode, 'RESPONSE_STREAM_TIMEOUT');
+  assert.equal(persisted.failureRetryable, true);
 }));
 
 test('preserves partial output durably without spawning answer cards mid-stream', () => withState(async stateDirectory => {
@@ -429,13 +463,16 @@ test('preserves partial output durably without spawning answer cards mid-stream'
     .filter(([name]) => name === 'update')
     .slice(updatesBeforeTimeout);
 
-  assert.equal(timeoutUpdates.length, 0);
+  assert.ok(timeoutUpdates.length > 0, 'the sweep projects a terminal failure');
   const persisted = JSON.parse(fs.readFileSync(
     path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
     'utf8',
   ));
-  assert.equal(persisted.output, 'x'.repeat(750));
-  assert.equal(persisted.status, 'started');
+  assert.equal(persisted.output, undefined, 'terminal output is compacted');
+  assert.equal(persisted.status, 'failed');
+  assert.equal(persisted.failureCode, 'RESPONSE_STREAM_TIMEOUT');
+  assert.equal(persisted.failureRetryable, true);
+  assert.equal(typeof persisted.outputHash, 'string');
 }));
 
 test('starts the main timeout only after RunStarted and keeps the queued timeout separate', () => withState(async stateDirectory => {
