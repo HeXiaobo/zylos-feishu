@@ -849,7 +849,7 @@ export function createConversationResponseStream({
       data: {
         card: { type: 'card_json', data: JSON.stringify(card) },
         sequence,
-        uuid: stableToken(state.requestId, `${purpose}:${cardState.part}:${sequence}`),
+        uuid: stableToken(state.requestId, `card-update:${cardState.part}:${sequence}`),
       },
     }), 'Feishu response card update');
     cardState.rendered = card;
@@ -869,7 +869,7 @@ export function createConversationResponseStream({
             },
           }),
           sequence,
-          uuid: stableToken(state.requestId, `${purpose}:${cardState.part}:${sequence}`),
+          uuid: stableToken(state.requestId, `card-close:${cardState.part}:${sequence}`),
         },
       }), 'Feishu response card close');
     }
@@ -1065,7 +1065,7 @@ export function createConversationResponseStream({
     delete state.terminalRenderPending;
   }
 
-  async function terminalCompatibility(requestId, output, status, phase) {
+  async function terminalCompatibility(requestId, output, status, phase, failureCode = null, failureRetryable = null) {
     const state = load(requestId);
     if (!state) return { handled: false, reason: 'stream_not_found' };
     if (state.mode === 'delivery_pending') await finishOpening(state);
@@ -1088,6 +1088,10 @@ export function createConversationResponseStream({
       state.output = output;
       state.status = status;
       state.phase = phase;
+      if (status === 'failed') {
+        state.failureCode = failureCode;
+        state.failureRetryable = failureRetryable === true;
+      }
       clearTransientProcess(state);
       state.compatibilityTerminal = true;
       state.durableOutput = output;
@@ -1107,6 +1111,10 @@ export function createConversationResponseStream({
     state.output = output;
     state.status = status;
     state.phase = phase;
+    if (status === 'failed') {
+      state.failureCode = failureCode;
+      state.failureRetryable = failureRetryable === true;
+    }
     clearTransientProcess(state);
     state.compatibilityTerminal = true;
     await renderTerminal(state, 'compatibility-terminal');
@@ -1640,10 +1648,10 @@ export function createConversationResponseStream({
           && state.terminalProjectionPending
           && ['completed', 'failed'].includes(state.status)
         ) {
-          state.output = state.durableOutput || '';
+          state.output = state.durableOutput || state.output || '';
+          await renderTerminal(state, 'terminal-repair');
           delete state.durableOutput;
           delete state.terminalProjectionPending;
-          await renderTerminal(state, 'terminal-repair');
           compactTerminalState(state);
           save(state);
           return {
@@ -1734,6 +1742,8 @@ export function createConversationResponseStream({
             }
             if (event.type === 'OutputDelta') {
               state.output += event.payload.delta;
+              state.lastOutputAt = clock();
+              delete state.mainTimeoutObservedAt;
               containsDelta = true;
             }
             if (event.type === 'RunCompleted') {
@@ -1792,7 +1802,7 @@ export function createConversationResponseStream({
           };
         }
         const mainElapsed = state.status === 'started'
-          ? clock() - state.mainStartedAt
+          ? clock() - Math.max(state.mainStartedAt, state.lastOutputAt || state.mainStartedAt)
           : 0;
         const mainWindowMs = state.kind === 'task' ? taskMainTimeoutMs : mainTimeoutMs;
         const mainTimedOut = state.status === 'started' && mainElapsed >= mainWindowMs;
@@ -1862,7 +1872,13 @@ export function createConversationResponseStream({
           state.compatibilityTerminal = false;
           delete state.durableOutput;
           if (sameTerminal) {
-            delete state.terminalProjectionPending;
+            if (state.terminalProjectionPending === true) {
+              state.output = canonicalOutput;
+              delete state.durableOutput;
+              await renderTerminal(state, 'canonical-terminal-repair');
+              delete state.terminalProjectionPending;
+              compactTerminalState(state);
+            }
             save(state);
             return { handled: true, replayed: false, status: state.status };
           }
@@ -1911,37 +1927,56 @@ export function createConversationResponseStream({
       let checked = 0;
       let expired = 0;
       let failed = 0;
-      const presenceCompletionRequestIds = [];
+      const presenceCompletionRequestIds = new Set();
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
         const state = readState(path.join(stateDirectory, entry.name));
         if (!state) continue;
         if (state.presenceCompletionPending === true) {
-          presenceCompletionRequestIds.push(state.requestId);
+          presenceCompletionRequestIds.add(state.requestId);
         }
-        if (!['queued', 'started'].includes(state.status)
-          && !(state.status === 'completed' && state.statusCleanup?.status === 'pending'
-            && state.statusCleanup.retryAt <= clock())) continue;
+        const timeoutCandidate = state.kind !== 'task' && ['queued', 'started'].includes(state.status);
+        const pendingTerminalRepair = ['completed', 'failed'].includes(state.status)
+          && (state.terminalRenderPending === true || state.terminalProjectionPending === true);
+        const pendingStatusCleanup = state.status === 'completed'
+          && state.statusCleanup?.status === 'pending'
+          && state.statusCleanup.retryAt <= clock();
+        if (!timeoutCandidate && !pendingTerminalRepair && !pendingStatusCleanup) continue;
         checked += 1;
         try {
-          const result = await stream.apply({ requestId: state.requestId, events: [] });
-          if (
-            result?.reason === 'queued_timeout_observed'
-            || result?.reason === 'main_timeout_observed'
-          ) expired += 1;
+          if (pendingTerminalRepair || pendingStatusCleanup) {
+            await stream.apply({ requestId: state.requestId, events: [] });
+          } else {
+            const result = await stream.apply({ requestId: state.requestId, events: [] });
+            if (
+              result?.reason === 'queued_timeout_observed'
+              || result?.reason === 'main_timeout_observed'
+            ) {
+              const timeoutResult = await stream.fail({
+                requestId: state.requestId,
+                retryable: true,
+                failureCode: 'RESPONSE_STREAM_TIMEOUT',
+              });
+              if (timeoutResult?.handled === true) expired += 1;
+            }
+          }
         } catch (error) {
           failed += 1;
           logger.warn?.('Response stream timeout sweep failed', {
             requestId: state.requestId,
             error: error.message,
           });
+        } finally {
+          if (load(state.requestId)?.presenceCompletionPending === true) {
+            presenceCompletionRequestIds.add(state.requestId);
+          }
         }
       }
       return {
         checked,
         expired,
         failed,
-        presenceCompletionRequestIds: [...new Set(presenceCompletionRequestIds)].sort(),
+        presenceCompletionRequestIds: [...presenceCompletionRequestIds].sort(),
       };
     },
 
@@ -1980,15 +2015,34 @@ export function createConversationResponseStream({
       }
     },
 
-    async fail({ requestId, retryable = true } = {}) {
+    async fail({ requestId, retryable = true, failureCode = null } = {}) {
       const id = requireText(requestId, 'requestId');
       const release = await acquireRequestLock(id);
       try {
+        if (failureCode === 'RESPONSE_STREAM_TIMEOUT') {
+          const state = load(id);
+          if (!state || state.kind === 'task' || !['queued', 'started'].includes(state.status)) {
+            return { handled: false, reason: 'timeout_state_changed' };
+          }
+          const queuedWindowMs = state.kind === 'task' ? taskQueuedTimeoutMs : queuedTimeoutMs;
+          const mainWindowMs = state.kind === 'task' ? taskMainTimeoutMs : mainTimeoutMs;
+          const elapsed = state.status === 'queued'
+            ? clock() - state.queuedAt
+            : clock() - Math.max(state.mainStartedAt, state.lastOutputAt || state.mainStartedAt);
+          const timeoutWindowMs = state.status === 'queued' ? queuedWindowMs : mainWindowMs;
+          if (!Number.isSafeInteger(elapsed) || elapsed < timeoutWindowMs) {
+            return { handled: false, reason: 'timeout_activity_observed' };
+          }
+          state.presenceCompletionPending = true;
+          save(state);
+        }
         return await terminalCompatibility(
           id,
           '',
           'failed',
           retryable ? RETRYABLE_FAILURE_PHASE : NON_RETRYABLE_FAILURE_PHASE,
+          typeof failureCode === 'string' ? failureCode : null,
+          retryable,
         );
       } finally {
         release();

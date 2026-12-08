@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "product": "zylos-feishu",
-  "release": "0.4.202",
+  "release": "0.4.103",
   "requires": {
     "zylos-core": {
       "schemaVersion": 1,

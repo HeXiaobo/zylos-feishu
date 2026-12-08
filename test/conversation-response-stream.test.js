@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import { createConversationResponseStream } from '../src/lib/conversation-response-stream.js';
+import { persistTimeoutPresenceCompletions } from '../src/lib/typing-done-marker.js';
 
 function eventFor(requestId, sequence, type, payload = {}) {
   return {
@@ -362,6 +364,215 @@ test('keeps a started stream pending after the main observation window', () => w
   assert.equal(persisted.mainTimeoutObservedAt, now);
 }));
 
+test('queued timeout observation cannot fail a run that starts before timeout settlement', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const requestId = 'assistant.feishu.queued-start-race';
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    queuedTimeoutMs: 1_000,
+    mainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+  await stream.open({ requestId, target: target() });
+  await stream.apply({ requestId, events: [eventFor(requestId, 1, 'RunQueued')] });
+  now = 2_001;
+  assert.equal((await stream.apply({ requestId, events: [] })).reason, 'queued_timeout_observed');
+  await stream.apply({ requestId, events: [eventFor(requestId, 2, 'RunStarted')] });
+  const failed = await stream.fail({ requestId, failureCode: 'RESPONSE_STREAM_TIMEOUT' });
+  assert.equal(failed.reason, 'timeout_activity_observed');
+  const state = fs.readdirSync(stateDirectory)
+    .filter(name => name.endsWith('.json'))
+    .map(name => JSON.parse(fs.readFileSync(path.join(stateDirectory, name), 'utf8')))
+    .find(value => value.requestId === requestId);
+  assert.equal(state.status, 'started');
+}));
+
+test('recent output delta restarts the main observation window and task streams stay observation-only', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    taskMainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+  await stream.open({ requestId: 'assistant.feishu.active-output', target: target() });
+  await stream.apply({
+    requestId: 'assistant.feishu.active-output',
+    events: [eventFor('assistant.feishu.active-output', 1, 'RunStarted')],
+  });
+  now = 1_999;
+  await stream.apply({
+    requestId: 'assistant.feishu.active-output',
+    events: [eventFor('assistant.feishu.active-output', 2, 'OutputDelta', { delta: 'partial' })],
+  });
+  now = 2_001;
+  await stream.sweepExpired();
+  assert.equal(readPersistedState(stateDirectory).status, 'started');
+
+  await stream.open({ requestId: 'assistant.feishu.task-observation', target: target(), streamKind: 'task' });
+  await stream.apply({
+    requestId: 'assistant.feishu.task-observation',
+    events: [eventFor('assistant.feishu.task-observation', 1, 'RunStarted')],
+  });
+  now = 10_000;
+  await stream.sweepExpired();
+  const taskState = fs.readdirSync(stateDirectory)
+    .filter(name => name.endsWith('.json'))
+    .map(name => JSON.parse(fs.readFileSync(path.join(stateDirectory, name), 'utf8')))
+    .find(state => state.requestId === 'assistant.feishu.task-observation');
+  assert.ok(taskState);
+  assert.equal(taskState.status, 'started');
+}));
+
+test('sweeps a stalled queued stream into a retryable terminal failure', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    queuedTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+
+  await stream.open({ requestId: 'assistant.feishu.queued-stalled', target: target() });
+  await stream.apply({
+    requestId: 'assistant.feishu.queued-stalled',
+    events: [eventFor('assistant.feishu.queued-stalled', 1, 'RunQueued')],
+  });
+  now = 2_001;
+
+  const swept = await stream.sweepExpired();
+  const state = JSON.parse(fs.readFileSync(
+    path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
+    'utf8',
+  ));
+
+  assert.equal(swept.expired, 1);
+  assert.equal(state.status, 'failed');
+  assert.equal(state.failureCode, 'RESPONSE_STREAM_TIMEOUT');
+  assert.equal(state.failureRetryable, true);
+  assert.equal((await stream.sweepExpired()).expired, 0);
+}));
+
+test('sweeps a stalled started stream into a retryable terminal failure', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+
+  await stream.open({ requestId: 'assistant.feishu.stalled', target: target() });
+  await stream.apply({
+    requestId: 'assistant.feishu.stalled',
+    events: [eventFor('assistant.feishu.stalled', 1, 'RunStarted')],
+  });
+  now = 2_001;
+
+  const swept = await stream.sweepExpired();
+  const state = JSON.parse(fs.readFileSync(
+    path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
+    'utf8',
+  ));
+
+  assert.equal(swept.expired, 1);
+  assert.equal(state.status, 'failed');
+  assert.equal(state.failureRetryable, true);
+  assert.equal((await stream.sweepExpired()).expired, 0);
+}));
+
+test('sweep retries a failed timeout terminal render after the send recovers', () => withState(async stateDirectory => {
+  const { client } = createClient({ conversion: false });
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    preferPlainPlaceholder: true,
+    logger: { warn() {} },
+  });
+  const requestId = 'assistant.feishu.timeout-send-retry';
+
+  await stream.open({ requestId, target: target() });
+  await stream.apply({ requestId, events: [eventFor(requestId, 1, 'RunStarted')] });
+  const originalCreate = client.im.message.create;
+  let failOnce = true;
+  client.im.message.create = async payload => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('mock transient terminal send failure');
+    }
+    return originalCreate(payload);
+  };
+  now = 2_001;
+
+  const first = await stream.sweepExpired();
+  const afterFirst = readPersistedState(stateDirectory);
+  assert.equal(first.failed, 1);
+  assert.equal(afterFirst.status, 'failed');
+  assert.equal(afterFirst.terminalRenderPending, true);
+
+  const second = await stream.sweepExpired();
+  const afterSecond = readPersistedState(stateDirectory);
+  assert.equal(second.checked, 1);
+  assert.equal(afterSecond.status, 'failed');
+  assert.equal(afterSecond.terminalRenderPending, undefined);
+}));
+
+test('timeout failure persists typing completion until the done marker is written', () => withState(async stateDirectory => {
+  const { client } = createClient();
+  let now = 1_000;
+  const stream = createConversationResponseStream({
+    client,
+    stateDirectory,
+    clock: () => now,
+    throttleMs: 0,
+    mainTimeoutMs: 1_000,
+    logger: { warn() {} },
+  });
+  const requestId = 'assistant.feishu.timeout-presence';
+  await stream.open({ requestId, target: target() });
+  await stream.apply({ requestId, events: [eventFor(requestId, 1, 'RunStarted')] });
+  now = 2_001;
+
+  const swept = await stream.sweepExpired();
+  const afterSweep = readPersistedState(stateDirectory);
+  assert.deepEqual(swept.presenceCompletionRequestIds, [requestId]);
+  assert.equal(afterSweep.presenceCompletionPending, true);
+
+  const calls = [];
+  const result = await persistTimeoutPresenceCompletions({
+    requestIds: swept.presenceCompletionRequestIds,
+    activeMessageIds: ['om_timeout'],
+    requestIdForMessage: () => requestId,
+    mark: messageId => calls.push(`mark:${messageId}`),
+    acknowledge: async id => {
+      calls.push(`ack:${id}`);
+      return stream.acknowledgePresenceCompletion(id);
+    },
+    logger: { warn() {} },
+  });
+  assert.deepEqual(result, { settled: 1, unresolved: 0 });
+  assert.deepEqual(calls, [`mark:om_timeout`, `ack:${requestId}`]);
+  assert.equal(readPersistedState(stateDirectory).presenceCompletionPending, undefined);
+}));
+
 test('sweeps a started stream into an observation without closing the response', () => withState(async stateDirectory => {
   const { client, calls } = createClient();
   let now = 1_000;
@@ -387,16 +598,19 @@ test('sweeps a started stream into an observation without closing the response',
     checked: 1,
     expired: 1,
     failed: 0,
-    presenceCompletionRequestIds: [],
+    presenceCompletionRequestIds: ['assistant.feishu.om_1'],
   });
   const retry = await stream.sweepExpired();
-  assert.deepEqual(retry.presenceCompletionRequestIds, []);
-  assert.equal(await stream.acknowledgePresenceCompletion('assistant.feishu.om_1'), false);
-  assert.deepEqual((await stream.sweepExpired()).presenceCompletionRequestIds, []);
-  const currentCard = JSON.parse(calls.filter(([name]) => name === 'update').at(-1)[1].data.card.data);
-  assert.equal(cardElement(currentCard, 'zylos_answer'), undefined, 'no answer cards exist before completion');
-  assert.equal(cardElement(currentCard, 'zylos_progress').header.title.content, '思考中');
-  assert.doesNotMatch(JSON.stringify(currentCard), /本次处理未完成|本次回复未生成|重新发送/);
+  assert.equal(retry.expired, 0, 'terminalized streams are excluded from later sweeps');
+  assert.deepEqual(retry.presenceCompletionRequestIds, ['assistant.feishu.om_1']);
+  assert.equal(await stream.acknowledgePresenceCompletion('assistant.feishu.om_1'), true);
+  const persisted = JSON.parse(fs.readFileSync(
+    path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
+    'utf8',
+  ));
+  assert.equal(persisted.status, 'failed');
+  assert.equal(persisted.failureCode, 'RESPONSE_STREAM_TIMEOUT');
+  assert.equal(persisted.failureRetryable, true);
 }));
 
 test('preserves partial output durably without spawning answer cards mid-stream', () => withState(async stateDirectory => {
@@ -429,13 +643,16 @@ test('preserves partial output durably without spawning answer cards mid-stream'
     .filter(([name]) => name === 'update')
     .slice(updatesBeforeTimeout);
 
-  assert.equal(timeoutUpdates.length, 0);
+  assert.ok(timeoutUpdates.length > 0, 'the sweep projects a terminal failure');
   const persisted = JSON.parse(fs.readFileSync(
     path.join(stateDirectory, fs.readdirSync(stateDirectory).find(name => name.endsWith('.json'))),
     'utf8',
   ));
-  assert.equal(persisted.output, 'x'.repeat(750));
-  assert.equal(persisted.status, 'started');
+  assert.equal(persisted.output, undefined, 'terminal output is compacted');
+  assert.equal(persisted.status, 'failed');
+  assert.equal(persisted.failureCode, 'RESPONSE_STREAM_TIMEOUT');
+  assert.equal(persisted.failureRetryable, true);
+  assert.equal(typeof persisted.outputHash, 'string');
 }));
 
 test('starts the main timeout only after RunStarted and keeps the queued timeout separate', () => withState(async stateDirectory => {
@@ -1403,6 +1620,75 @@ test('survives process restart and resumes from persisted sequence without dupli
     [1, 2],
   );
 }));
+
+for (const completionPath of ['RunCompleted', 'completeWithFullAnswer()']) {
+  test(`completed projection retries retain the original answer after a failed send via ${completionPath}`, () => withState(async stateDirectory => {
+    const { client, calls } = createClient();
+    let projectionUnavailable = true;
+    let answerSendFailures = 0;
+    const originalConvert = client.cardkit.v1.card.idConvert;
+    client.cardkit.v1.card.idConvert = async payload => {
+      if (projectionUnavailable) throw new Error('mock projection unavailable');
+      return originalConvert(payload);
+    };
+    const originalPatch = client.im.v1.message.patch;
+    client.im.v1.message.patch = async payload => {
+      if (projectionUnavailable) throw new Error('mock projection unavailable');
+      return originalPatch(payload);
+    };
+    for (const method of ['create', 'reply']) {
+      const originalSend = client.im.message[method];
+      client.im.message[method] = async payload => {
+        const content = JSON.parse(payload.data.content);
+        const isAnswer = content.body?.elements?.some(element => element.element_id === 'zylos_answer')
+          || content.text === 'EXPECTED_COMPLETE_ANSWER';
+        if (isAnswer && answerSendFailures > 0) {
+          answerSendFailures -= 1;
+          throw new Error('mock answer send failed once');
+        }
+        return originalSend(payload);
+      };
+    }
+
+    const requestId = `assistant.feishu.projection-retry-${completionPath === 'RunCompleted' ? 'canonical' : 'compat'}`;
+    const stream = createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } });
+    await stream.open({ requestId, target: target() });
+    if (completionPath === 'RunCompleted') {
+      await stream.apply({
+        requestId,
+        events: [eventFor(requestId, 1, 'RunCompleted', { output: 'EXPECTED_COMPLETE_ANSWER' })],
+      });
+    } else {
+      await stream.completeWithFullAnswer({ requestId, output: 'EXPECTED_COMPLETE_ANSWER' });
+    }
+    assert.equal(readPersistedState(stateDirectory).terminalProjectionPending, true);
+
+    projectionUnavailable = false;
+    answerSendFailures = 1;
+    const first = await createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } }).sweepExpired();
+    const afterFirst = readPersistedState(stateDirectory);
+    assert.equal(first.failed, 1);
+    assert.equal(afterFirst.output, 'EXPECTED_COMPLETE_ANSWER');
+    assert.equal(afterFirst.durableOutput, 'EXPECTED_COMPLETE_ANSWER');
+    assert.equal(afterFirst.terminalProjectionPending, true);
+
+    const second = await createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } }).sweepExpired();
+    const afterSecond = readPersistedState(stateDirectory);
+    const answers = calls.flatMap(([name, payload]) => {
+      if (!['send', 'reply'].includes(name)) return [];
+      const content = JSON.parse(payload.data.content);
+      const answer = content.body?.elements?.find(element => element.element_id === 'zylos_answer')?.content;
+      return answer === undefined ? [] : [answer];
+    });
+    assert.equal(second.failed, 0);
+    assert.deepEqual(answers, ['EXPECTED_COMPLETE_ANSWER']);
+    assert.equal(afterSecond.outputHash, createHash('sha256').update('EXPECTED_COMPLETE_ANSWER').digest('hex'));
+    assert.equal(afterSecond.durableOutput, undefined);
+    assert.equal(afterSecond.terminalProjectionPending, undefined);
+    const third = await createConversationResponseStream({ client, stateDirectory, throttleMs: 0, logger: { warn() {} } }).sweepExpired();
+    assert.equal(third.checked, 0);
+  }));
+}
 
 test('retries the same terminal projection when CardKit close fails after the content update', () => withState(async stateDirectory => {
   const { client, calls } = createClient();

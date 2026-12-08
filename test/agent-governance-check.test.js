@@ -143,7 +143,7 @@ function writeManifestFile(manifestPath, manifest, { receipt = 'publish' } = {})
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
 }
 
-function globalV2Manifest({ headSha = git(ROOT, 'rev-parse', 'HEAD'), version = '0.4.202', ...overrides } = {}) {
+function globalV2Manifest({ headSha = git(ROOT, 'rev-parse', 'HEAD'), version = '0.4.103', ...overrides } = {}) {
   return {
     schema: 'zylos.release-manifest/v2',
     releaseId: 'ZYL-TEST-V2-FEISHU',
@@ -306,10 +306,10 @@ function pullRequestMergeFixture() {
   return { root, eventPath, baseSha, baseTipSha, headSha, mergeSha };
 }
 
-test('repository release metadata is aligned at the release 0.4.202 candidate', () => {
+test('repository release metadata is aligned at the release 0.4.103 candidate', () => {
   const result = validateReleaseMetadata(ROOT);
   assert.deepEqual(result.failures, []);
-  assert.equal(result.packageVersion, '0.4.202');
+  assert.equal(result.packageVersion, '0.4.103');
 });
 
 test('classifies protected, release, and feature branches', () => {
@@ -410,6 +410,61 @@ test('feature checks compare release versions with their base', () => {
     git(fixture, 'commit', '-qm', 'version change');
 
     const result = runGovernance({ root: fixture, branch: 'feat/version-change', baseRef: 'HEAD~1', env: {} });
+    assert.equal(result.status, 'HOLD');
+    assert.ok(result.failures.some(message => message.includes('changed package version')));
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('versioned functional branches may align release metadata to their explicit version suffix', () => {
+  const fixture = tempDirectory();
+  try {
+    writeFixtureMetadata(fixture, '0.3.6');
+    git(fixture, 'init', '-q');
+    git(fixture, 'config', 'user.email', 'governance-tests@example.invalid');
+    git(fixture, 'config', 'user.name', 'Governance Tests');
+    git(fixture, 'add', '.');
+    git(fixture, 'commit', '-qm', 'baseline');
+    git(fixture, 'branch', '-M', 'fix/stalled-stream-0.4.103');
+
+    writeFixtureMetadata(fixture, '0.4.103');
+    git(fixture, 'add', '.');
+    git(fixture, 'commit', '-qm', 'versioned fix');
+
+    const result = runGovernance({
+      root: fixture,
+      branch: 'fix/stalled-stream-0.4.103',
+      baseRef: 'HEAD~1',
+      env: {},
+    });
+    assert.equal(result.status, 'PASS', result.failures.join('\n'));
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('versioned functional branches still hold when metadata does not match the branch suffix', () => {
+  const fixture = tempDirectory();
+  try {
+    writeFixtureMetadata(fixture, '0.3.6');
+    git(fixture, 'init', '-q');
+    git(fixture, 'config', 'user.email', 'governance-tests@example.invalid');
+    git(fixture, 'config', 'user.name', 'Governance Tests');
+    git(fixture, 'add', '.');
+    git(fixture, 'commit', '-qm', 'baseline');
+    git(fixture, 'branch', '-M', 'fix/stalled-stream-0.4.103');
+
+    writeFixtureMetadata(fixture, '0.4.102');
+    git(fixture, 'add', '.');
+    git(fixture, 'commit', '-qm', 'mismatched versioned fix');
+
+    const result = runGovernance({
+      root: fixture,
+      branch: 'fix/stalled-stream-0.4.103',
+      baseRef: 'HEAD~1',
+      env: {},
+    });
     assert.equal(result.status, 'HOLD');
     assert.ok(result.failures.some(message => message.includes('changed package version')));
   } finally {
@@ -762,7 +817,7 @@ test('global v2 accepts legitimate GitHub repository URL forms', () => {
         manifestPath,
         headSha,
         packageName: 'zylos-feishu',
-        packageVersion: '0.4.202',
+        packageVersion: '0.4.103',
       });
       assert.deepEqual(result.failures, [], `${repo}: ${result.failures.join('; ')}`);
     }
