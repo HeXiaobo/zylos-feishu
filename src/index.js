@@ -12,8 +12,9 @@ import express from 'express';
 import crypto from 'crypto';
 import { execFile } from 'node:child_process';
 import fs from 'fs';
+import { realpathSync } from 'node:fs';
 import path from 'path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 // zylos-lab-safe-logger: never print request bodies/headers (app_secret).
 // Kept as the canonical lab logger module; since upstream 0.4.0 the SDK clients
@@ -24,7 +25,16 @@ import * as Lark from '@larksuiteoapi/node-sdk';
 
 // Reject library imports before loading credentials or initializing runtime state.
 // Tests and scripts must import pure modules from src/lib/ instead.
-if (!process.argv[1] || import.meta.url !== pathToFileURL(path.resolve(process.argv[1])).href) {
+const serviceEntryPath = process.env.pm_exec_path || process.argv[1];
+const isServiceEntryPoint = (() => {
+  if (!serviceEntryPath) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(serviceEntryPath);
+  } catch {
+    return false;
+  }
+})();
+if (!isServiceEntryPoint) {
   throw new Error('src/index.js is a service entry point; execute it directly and import library modules from src/lib.');
 }
 
