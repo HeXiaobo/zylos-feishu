@@ -1,15 +1,15 @@
 /**
  * Configuration loader for zylos-feishu
  *
- * Loads config from ~/zylos/components/feishu/config.json
+ * Loads config from components/feishu/config.json under the Zylos root.
  * Secrets from ~/zylos/.env (FEISHU_APP_ID, FEISHU_APP_SECRET)
  */
 
 import fs from 'fs';
 import path from 'path';
 
-const HOME = process.env.HOME;
-export const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
+const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(process.env.HOME, 'zylos');
+export const DATA_DIR = path.join(ZYLOS_DIR, 'components', 'feishu');
 export const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 
 // Default configuration

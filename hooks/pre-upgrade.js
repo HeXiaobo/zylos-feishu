@@ -16,11 +16,7 @@
  */
 
 import fs from 'fs';
-import path from 'path';
-
-const HOME = process.env.HOME;
-const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
-const configPath = path.join(DATA_DIR, 'config.json');
+import { CONFIG_PATH as configPath } from '../src/lib/config.js';
 
 console.log('[pre-upgrade] Running feishu pre-upgrade checks...\n');
 
