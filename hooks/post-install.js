@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import { fileURLToPath } from 'url';
+import { DATA_DIR, ZYLOS_DIR } from '../src/lib/config.js';
 import { requireMinCoreVersion } from './post-install-shared.js';
 import { installLarkCliTools, toolsEnabled } from './post-install-tools.js';
 
@@ -25,7 +26,6 @@ const __dirname = path.dirname(__filename);
 const SKILL_DIR = path.resolve(__dirname, '..');
 
 const HOME = process.env.HOME;
-const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
 const ENV_FILE = path.join(HOME, 'zylos/.env');
 
 // Minimal initial config - full defaults are in src/lib/config.js
@@ -122,12 +122,12 @@ if (isInteractive) {
 }
 
 // 5. lark-cli integration (business tools; idempotent — safe to re-run).
-//    A messaging-only deployment sets ZYLOS_FEISHU_TOOLS=off and this whole
-//    block becomes a no-op (issue #132). Unset keeps the old behaviour.
+//    A messaging-only deployment sets ZYLOS_FEISHU_TOOLS=off and skips tool
+//    installation (issue #132). The component version guard always applies.
+requireMinCoreVersion();
 console.log('\nIntegrating lark-cli...');
 try {
-  if (toolsEnabled()) requireMinCoreVersion();
-  installLarkCliTools({ skillDir: SKILL_DIR });
+  if (toolsEnabled()) installLarkCliTools({ skillDir: SKILL_DIR });
 } catch (err) {
   console.error('lark-cli integration failed:', err.message);
   process.exit(1);
@@ -140,7 +140,7 @@ console.log('\n[post-install] Complete!');
 // Read domain from zylos config for webhook URL display
 let webhookUrl = 'https://<your-domain>/feishu/webhook';
 try {
-  const zylosConfig = JSON.parse(fs.readFileSync(path.join(HOME, 'zylos/.zylos/config.json'), 'utf8'));
+  const zylosConfig = JSON.parse(fs.readFileSync(path.join(ZYLOS_DIR, '.zylos/config.json'), 'utf8'));
   if (zylosConfig.domain) {
     const protocol = zylosConfig.protocol || 'https';
     webhookUrl = `${protocol}://${zylosConfig.domain}/feishu/webhook`;

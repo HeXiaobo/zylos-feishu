@@ -15,8 +15,9 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { DATA_DIR } from '../src/lib/config.js';
 import { requireMinCoreVersion } from './post-install-shared.js';
-import { installLarkCliTools } from './post-install-tools.js';
+import { installLarkCliTools, toolsEnabled } from './post-install-tools.js';
 
 requireMinCoreVersion();
 
@@ -46,8 +47,6 @@ function atomicWriteJSON(filePath, obj) {
   }
 }
 
-const HOME = process.env.HOME;
-const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
 const configPath = path.join(DATA_DIR, 'config.json');
 
 console.log('[post-upgrade] Running feishu-specific migrations...\n');
@@ -332,7 +331,7 @@ if (fs.existsSync(configPath)) {
 //                                rotations propagate after `zylos upgrade feishu`
 console.log('\nEnsuring lark-cli integration is in place...');
 try {
-  installLarkCliTools({ skillDir: SKILL_DIR });
+  if (toolsEnabled()) installLarkCliTools({ skillDir: SKILL_DIR });
 } catch (err) {
   console.error('lark-cli integration migration failed:', err.message);
   process.exit(1);
