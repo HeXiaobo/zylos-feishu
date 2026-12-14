@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import { fileURLToPath } from 'url';
+import { DATA_DIR, ZYLOS_DIR } from '../src/lib/config.js';
 import {
   requireMinCoreVersion,
   installLarkCliBinary,
@@ -29,7 +30,6 @@ const __dirname = path.dirname(__filename);
 const SKILL_DIR = path.resolve(__dirname, '..');
 
 const HOME = process.env.HOME;
-const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
 const ENV_FILE = path.join(HOME, 'zylos/.env');
 
 // Minimal initial config - full defaults are in src/lib/config.js
@@ -144,7 +144,7 @@ console.log('\n[post-install] Complete!');
 // Read domain from zylos config for webhook URL display
 let webhookUrl = 'https://<your-domain>/feishu/webhook';
 try {
-  const zylosConfig = JSON.parse(fs.readFileSync(path.join(HOME, 'zylos/.zylos/config.json'), 'utf8'));
+  const zylosConfig = JSON.parse(fs.readFileSync(path.join(ZYLOS_DIR, '.zylos/config.json'), 'utf8'));
   if (zylosConfig.domain) {
     const protocol = zylosConfig.protocol || 'https';
     webhookUrl = `${protocol}://${zylosConfig.domain}/feishu/webhook`;
