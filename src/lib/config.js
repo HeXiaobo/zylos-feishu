@@ -2,13 +2,15 @@
  * Configuration loader for zylos-feishu
  *
  * Loads config from components/feishu/config.json under the Zylos root.
- * Secrets from ~/zylos/.env (FEISHU_APP_ID, FEISHU_APP_SECRET)
+ * App credentials come from the host .env or the owner-approved sandbox environment.
  */
 
 import fs from 'fs';
 import path from 'path';
 
 export const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(process.env.HOME, 'zylos');
+export const ENV_PATH = path.join(ZYLOS_DIR, '.env');
+export const MISSING_CREDENTIALS_MESSAGE = 'FEISHU_APP_ID and FEISHU_APP_SECRET are required. On the host, set them in ZYLOS_DIR/.env (default ~/zylos/.env). In the sandbox, approve both variables in sandbox env.';
 export const DATA_DIR = path.join(ZYLOS_DIR, 'components', 'feishu');
 export const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 

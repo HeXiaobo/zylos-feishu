@@ -29,9 +29,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SKILL_DIR = path.resolve(__dirname, '..');
 
-const HOME = process.env.HOME;
-const ENV_FILE = path.join(HOME, 'zylos/.env');
-
 // Minimal initial config - full defaults are in src/lib/config.js
 const INITIAL_CONFIG = {
   enabled: true,
@@ -74,23 +71,7 @@ if (!fs.existsSync(configPath)) {
   console.log('\nConfig already exists, skipping.');
 }
 
-// 3. Check environment variables (informational)
-console.log('\nChecking environment variables...');
-let envContent = '';
-try {
-  envContent = fs.readFileSync(ENV_FILE, 'utf8');
-} catch (e) {}
-
-const hasAppId = envContent.includes('FEISHU_APP_ID');
-const hasAppSecret = envContent.includes('FEISHU_APP_SECRET');
-
-if (!hasAppId || !hasAppSecret) {
-  console.log('  FEISHU_APP_ID and/or FEISHU_APP_SECRET not yet in .env.');
-} else {
-  console.log('  Credentials found.');
-}
-
-// 4. Connection mode and related config (terminal mode only)
+// 3. Connection mode and related config (terminal mode only)
 if (isInteractive) {
   console.log('\nConnection Mode:');
   console.log('  1) websocket - Feishu SDK long connection (simpler, no public URL needed)');
@@ -125,7 +106,7 @@ if (isInteractive) {
   console.log(`\n  Connection mode set to: ${mode}`);
 }
 
-// 5. lark-cli integration (idempotent — safe to re-run on reinstall)
+// 4. lark-cli integration (idempotent — safe to re-run on reinstall)
 requireMinCoreVersion();
 console.log('\nIntegrating lark-cli...');
 try {
