@@ -8,7 +8,7 @@
 import fs from 'fs';
 import path from 'path';
 
-const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(process.env.HOME, 'zylos');
+export const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(process.env.HOME, 'zylos');
 export const DATA_DIR = path.join(ZYLOS_DIR, 'components', 'feishu');
 export const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 
