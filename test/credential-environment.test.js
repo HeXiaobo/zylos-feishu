@@ -65,7 +65,7 @@ test('dotenv preserves credential variables already in the process environment',
   });
 });
 
-test('credential sync skips when the sandbox hook sees no app credentials', t => {
+test('credential sync skips when no app credentials are available', t => {
   const { home, zylos } = createFixture(t);
   fs.writeFileSync(path.join(zylos, '.env'), '');
 

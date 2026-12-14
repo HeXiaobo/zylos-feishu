@@ -78,7 +78,9 @@ This skill bundles **27 capability modules** under `references/`, each operating
 - 27 sub-skill folders under `references/lark-*/` (`npx xc-skills add larksuite/cli`).
 - On the host, install and upgrade hooks sync App credentials from `ZYLOS_DIR/.env` (default `~/zylos/.env`) into the lark-cli keychain.
 
-Sandbox install and upgrade hooks skip credential sync when credentials are unavailable. The component service receives the App ID and Secret through owner-approved `sandbox.env`. The standalone `lark-cli` in the sandbox still lacks App credentials. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
+A fresh sandbox install skips lark-cli credential sync until the owner approves the App ID and Secret in `sandbox.env`. After approval, the service and lifecycle hooks can read the projected values. A later upgrade or a credential sync rerun in the sandbox can use them.
+
+Sandbox hooks configure lark-cli in the sandbox HOME, which is temporary by default. With persistent HOME enabled, the CLI can reuse that state across sandbox runs. The agent's host-side lark-cli needs its own configuration. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
 
 **Identity (`--as bot` vs `--as user`)**:
 

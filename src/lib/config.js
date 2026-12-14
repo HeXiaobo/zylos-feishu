@@ -3,6 +3,7 @@
  *
  * Loads config from components/feishu/config.json under the Zylos root.
  * App credentials come from the host .env or the owner-approved sandbox environment.
+ * Core also projects approved variables into the sandbox .env read by lifecycle hooks.
  */
 
 import fs from 'fs';

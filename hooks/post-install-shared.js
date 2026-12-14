@@ -271,7 +271,8 @@ export function syncCredentialsToLarkCli(opts = {}) {
     console.warn(
       `${LOG_PREFIX} FEISHU_APP_ID or FEISHU_APP_SECRET is missing. Skipping lark-cli keychain sync. ` +
       'On the host, set the variables in ZYLOS_DIR/.env (default ~/zylos/.env) and rerun the sync. ' +
-      'Sandbox install and upgrade hooks do not receive credentials. The service uses owner-approved sandbox env.'
+      'On a fresh sandbox install, credential sync waits for owner approval of sandbox env. ' +
+      'After approval, the service can authenticate and a later upgrade or sync rerun can read the credentials.'
     );
     return { skipped: true, reason: 'credentials_missing' };
   }
