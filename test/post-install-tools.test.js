@@ -125,7 +125,7 @@ test('installLarkCliTools installs the three steps when enabled', () => {
   assert.doesNotMatch(text, /--app-secret fixture-secret/);
 });
 
-test('post-install.js honours the switch and needs no zylos-core when off', () => {
+test('post-install.js keeps the core version guard when business tools are off', () => {
   const home = tempDir('feishu-hook-off-');
   fs.mkdirSync(path.join(home, 'zylos'), { recursive: true });
   const result = spawnSync(process.execPath, [path.join(HOOKS, 'post-install.js')], {
@@ -133,9 +133,9 @@ test('post-install.js honours the switch and needs no zylos-core when off', () =
     env: { ...process.env, HOME: home, ZYLOS_FEISHU_TOOLS: 'off', PATH: '/usr/bin:/bin' },
     input: '',
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /business tools not selected/);
-  assert.doesNotMatch(result.stdout, /lark-cli not found/);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr + result.stdout, /requires zylos-core/);
+  assert.doesNotMatch(result.stderr + result.stdout, /lark-cli not found/);
   const config = path.join(home, 'zylos', 'components', 'feishu', 'config.json');
   assert.ok(fs.existsSync(config), 'the messaging component is still set up');
 });

@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Isolate from the real ~/zylos config: config.js reads HOME at import time.
+// Set both roots before importing modules that resolve the config path.
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-reply-thread-test-'));
 process.env.HOME = tmpHome;
+process.env.ZYLOS_DIR = path.join(tmpHome, 'zylos');
 test.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
 process.env.FEISHU_APP_ID = 'cli_test';
 process.env.FEISHU_APP_SECRET = 'secret_test';
