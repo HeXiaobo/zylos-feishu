@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Generic SMS/OTP code cards (`card.action.trigger` with `value.kind = "sms_code"`), handled on the bot's own connection (WebSocket long connection or webhook): no central callback gateway, no app registration, no inbox service. The code is written once (exclusive create, mode 0600) to `~/zylos/sms-code/inbox/<req>.json` (override: `sms_code.drop_dir`), the card is updated to "验证码已收到" with a toast, and the agent gets a C4 notice without the code. Required card fields: `req`, `exp` (stored in the code file), `allow` (the requester; other operators and cards without it are refused); optional `field`, `purpose`. A code-free marker `<dir>/.seen/<req>` keeps one submission per request for its whole lifetime, so a replay after the code was taken is refused. Expired codes/markers are swept at start and every minute; unclaimed codes are removed on process exit. Disable with `sms_code.enabled: false`. Other card actions fall through unchanged. Read by the `sms-code` skill (with3ai/skills). Proposed release: 0.4.104.
+
 ### Fixed
 - Failure notice dedupe reservations are committed only after delivery; failed sends release the request and conversation reservation for a same-UUID retry.
 - Response stream sweeps retry pending terminal renders and persist typing-done cleanup intent until its marker is written.

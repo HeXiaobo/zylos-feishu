@@ -199,6 +199,7 @@ let botOpenId = '';
 let botAppId = '';
 let botAppName = '';
 import { createCardActionHandler } from './lib/card-action.js';
+import { createSmsCodeCardHandler, startSmsCodeSweeper } from './lib/sms-code-card.js';
 // 3ai-dedupe: one claim per message id, shared with the feishu-recovery poller.
 import { loadClaimStore } from './lib/dedupe-claim-loader.js';
 // 3ai-recovery: body parsing and DM rules live in lib/ so the recovery poller
@@ -1740,8 +1741,26 @@ const baseTaskCardEventHandler = createTaskCardEventHandlers({
     console.error(`[feishu] Task card action rejected: ${error.message}`);
   },
 })['card.action.trigger'];
+// Generic SMS/OTP code cards (value.kind = sms_code): handled on the bot's own
+// connection, code written to a local 0600 file for the sms-code skill. Other cards fall through unchanged.
+const SMS_CODE_DEFAULT_DIR = path.join(process.env.HOME, 'zylos', 'sms-code', 'inbox');
+// Expired codes and markers are swept at start and every minute; unclaimed codes are removed on exit.
+startSmsCodeSweeper({ getSettings: () => getConfig().sms_code, defaultDropDir: SMS_CODE_DEFAULT_DIR });
+const smsCodeCardHandler = createSmsCodeCardHandler({
+  getSettings: () => getConfig().sms_code,
+  defaultDropDir: SMS_CODE_DEFAULT_DIR,
+  notify: async ({ req, purpose, chatId, messageId }) => {
+    if (!chatId) return;
+    const label = purpose ? `（${purpose}）` : '';
+    await sendToC4('feishu', buildEndpoint(chatId, { messageId }),
+      `[收码] 请求 ${req}${label} 的验证码已提交。用 sms-code take --req ${req} 取码，聊天里不要复述验证码。`);
+  },
+  logger: createRedactingLogger(),
+});
 const taskCardEventHandlers = {
   'card.action.trigger': async (event) => {
+    const sms = await smsCodeCardHandler(event);
+    if (sms) return sms;
     const result = await configuredCardActionHandler(event);
     if (result?.toast) return result;
     return baseTaskCardEventHandler(event);
