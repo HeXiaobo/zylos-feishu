@@ -7,9 +7,10 @@ import util from 'node:util';
 import * as lark from '@larksuiteoapi/node-sdk';
 import { AxiosError, AxiosHeaders } from 'axios';
 
-// Isolate from the real ~/zylos config: config.js reads HOME at import time.
+// Set both roots before importing modules that resolve the config path.
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-redact-test-'));
 process.env.HOME = tmpHome;
+process.env.ZYLOS_DIR = path.join(tmpHome, 'zylos');
 test.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
 
 // Fake values only.
