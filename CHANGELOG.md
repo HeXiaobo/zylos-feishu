@@ -7,7 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.2] - 2026-11-21
+## [0.4.2] - 2026-12-15
+
+### Changed
+- **Shorter SKILL.md description** (#66). The description now carries only
+  when to use the skill and what it covers (953 → 404 bytes) and names every
+  bundled lark-cli module; the operating details stay in the skill body. Less
+  of every session's context goes to this skill before it is loaded.
+
+### Fixed
+- **Data paths follow `ZYLOS_DIR`** (#61). The data directory resolves to
+  `ZYLOS_DIR/components/feishu`, falling back to `~/zylos/components/feishu`
+  as before; reads, saves, the config watcher, the install/upgrade hooks and
+  the standalone PM2 working directory and logs all use it. The setup hint
+  looks up the domain under the same root. Tests set their own `ZYLOS_DIR`
+  so they no longer touch a real installation (#62).
+- **App credentials load from the Zylos environment** (#65). The service,
+  hooks and scripts read `FEISHU_APP_ID` / `FEISHU_APP_SECRET` from
+  `ZYLOS_DIR/.env`, falling back to `~/zylos/.env`; variables already set in
+  the process environment take precedence. SKILL.md declares both variables
+  so a sandboxed install can have them projected once the owner approves
+  them in `sandbox.env`.
 
 ### Fixed
 - **Replies to a DM sent inside a topic thread now land in that thread.**

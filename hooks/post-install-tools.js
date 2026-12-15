@@ -25,6 +25,7 @@ import path from 'path';
 import { execSync, execFileSync } from 'child_process';
 import { parse as parseDotenv } from 'dotenv';
 import { fileURLToPath } from 'url';
+import { ENV_PATH } from '../src/lib/config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,7 +64,7 @@ const EXPECTED_SUB_SKILLS = Object.freeze([
 ]);
 const LARK_BRAND = 'feishu';
 const DEFAULT_LARK_LANG = 'zh';
-const DEFAULT_ENV_FILE = path.join(process.env.HOME || '', 'zylos/.env');
+const DEFAULT_ENV_FILE = ENV_PATH;
 const LOG_PREFIX = '[zylos-feishu]';
 const SKILLS_VERSION_FILE = '.lark-cli-version';
 
@@ -221,7 +222,7 @@ export function installLarkCliSkills(skillDir) {
  * Resolution order (first non-empty wins per field):
  *   appId / appSecret:
  *     1. opts.appId / opts.appSecret
- *     2. ~/zylos/.env  (parsed via dotenv.parse, no side effects on process.env)
+ *     2. ZYLOS_DIR/.env (default ~/zylos/.env), parsed without side effects on process.env
  *     3. process.env.FEISHU_APP_ID / FEISHU_APP_SECRET
  *   lang:
  *     1. opts.lang
@@ -249,9 +250,10 @@ export function syncCredentialsToLarkCli(opts = {}) {
 
   if (!appId || !appSecret) {
     console.warn(
-      `${LOG_PREFIX} FEISHU_APP_ID / FEISHU_APP_SECRET not found in ${envFile} ` +
-      `or process.env; skipping lark-cli keychain sync. ` +
-      `Add the variables to ${envFile} and re-run this hook (or 'zylos upgrade feishu') to sync.`
+      `${LOG_PREFIX} FEISHU_APP_ID or FEISHU_APP_SECRET is missing. Skipping lark-cli keychain sync. ` +
+      'On the host, set the variables in ZYLOS_DIR/.env (default ~/zylos/.env) and rerun the sync. ' +
+      'On a fresh sandbox install, credential sync waits for owner approval of sandbox env. ' +
+      'After approval, the service can authenticate and a later upgrade or sync rerun can read the credentials.'
     );
     return { skipped: true, reason: 'credentials_missing' };
   }
