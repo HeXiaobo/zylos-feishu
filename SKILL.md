@@ -2,11 +2,12 @@
 name: feishu
 version: 0.4.1
 description: >-
-  Feishu (飞书, China) communication channel, WebSocket or webhook mode. Use when
-  replying to or sending messages and media (images, files) to Feishu users or
-  groups, managing DM or group access control, configuring the bot,
-  troubleshooting Feishu WebSocket or webhook issues, or operating Feishu docs,
-  sheets, calendar, tasks, mail, drive, wiki and more via the bundled lark-cli.
+  Feishu (飞书, China) channel, WebSocket or webhook mode. Use to reply to or
+  send messages and media to Feishu users or groups, manage DM or group access,
+  configure the bot, troubleshoot WebSocket or webhook issues, or operate Feishu
+  via the bundled lark-cli: docs, sheets, slides, Base, calendar, tasks, mail,
+  drive, wiki, OKR, approval, attendance, video meetings, minutes, Miaoda/Spark
+  apps, OpenAPI.
 type: communication
 
 lifecycle:
