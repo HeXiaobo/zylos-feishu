@@ -13,7 +13,7 @@ import * as lark from '@larksuiteoapi/node-sdk';
 // it masks the same app_secret plus Feishu token shapes and Authorization
 // headers. safe-logger.js is kept as the canonical lab module (zylos-core
 // verifies its hash) but has no importer left.
-import { getCredentials } from './config.js';
+import { getCredentials, MISSING_CREDENTIALS_MESSAGE } from './config.js';
 import { explainBotInfoError } from './bot-identity.js';
 import { createRedactingLogger, registerSecrets } from './redact.js';
 
@@ -30,7 +30,7 @@ export function getClient() {
   const creds = getCredentials();
 
   if (!creds.app_id || !creds.app_secret) {
-    throw new Error('FEISHU_APP_ID and FEISHU_APP_SECRET must be set in ~/zylos/.env');
+    throw new Error(MISSING_CREDENTIALS_MESSAGE);
   }
 
   registerSecrets(creds.app_secret);

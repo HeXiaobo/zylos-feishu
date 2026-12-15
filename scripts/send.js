@@ -13,10 +13,9 @@
  *   1 - Error
  */
 
-import dotenv from 'dotenv';
+import '../src/lib/load-env.js';
 import fs from 'fs';
 import path from 'path';
-dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
 
 import { getConfig, DATA_DIR } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
