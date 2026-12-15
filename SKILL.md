@@ -46,6 +46,11 @@ config:
 
 next-steps: "BEFORE starting the service: 1) Ask user which connection mode to use: 'websocket' (Feishu SDK long connection, simpler setup) or 'webhook' (HTTP webhook, requires public URL). Write choice to connection_mode in ~/zylos/components/feishu/config.json. 2) If WEBHOOK mode: a) verification_token is REQUIRED — ask user to get it from open.feishu.cn/app Event Subscriptions page, write to config.bot.verification_token. b) encrypt_key is optional — if user provides it, write to config.bot.encrypt_key. c) Read domain from ~/zylos/.zylos/config.json and tell user to set Request URL: https://{domain}/feishu/webhook in Event Subscriptions. 3) If WEBSOCKET mode: tell user to go to open.feishu.cn/app Event Subscriptions and select long connection (长连接) mode. No webhook URL or verification token needed. 4) Both modes: user must enable Bot capability and subscribe to im.message.receive_v1 event. 5) Start the service (pm2 restart zylos-feishu)."
 
+sandbox:
+  env:
+    - FEISHU_APP_ID
+    - FEISHU_APP_SECRET
+
 http_routes:
   - path: /feishu/webhook
     type: reverse_proxy
@@ -71,7 +76,11 @@ This skill bundles **27 capability modules** under `references/`, each operating
 **Prerequisites** (installed automatically by `zylos add feishu` / `zylos upgrade feishu` — see `hooks/post-install-shared.js`):
 - `lark-cli` binary on PATH (`npm install -g @larksuite/cli`).
 - 27 sub-skill folders under `references/lark-*/` (`npx xc-skills add larksuite/cli`).
-- App credentials in lark-cli's keychain (`~/.lark-cli/config.json` + AES-256-GCM encrypted file under `~/.local/share/lark-cli/`); pushed from `~/zylos/.env` automatically.
+- On the host, install and upgrade hooks sync App credentials from `ZYLOS_DIR/.env` (default `~/zylos/.env`) into the lark-cli keychain.
+
+A fresh sandbox install skips lark-cli credential sync until the owner approves the App ID and Secret in `sandbox.env`. After approval, the service and lifecycle hooks can read the projected values. A later upgrade or a credential sync rerun in the sandbox can use them.
+
+Sandbox hooks configure lark-cli in the sandbox HOME, which is temporary by default. With persistent HOME enabled, the CLI can reuse that state across sandbox runs. The agent's host-side lark-cli needs its own configuration. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
 
 **Identity (`--as bot` vs `--as user`)**:
 
@@ -283,7 +292,7 @@ Output: local file path on success, error message on failure.
 
 ### 1. Credentials
 
-Add to `~/zylos/.env`:
+On the host, set these variables in `ZYLOS_DIR/.env` (default `~/zylos/.env`). For sandbox operation, the owner must approve both names in `sandbox.env` so Core can project them into the service environment.
 
 ```bash
 FEISHU_APP_ID=your_app_id
