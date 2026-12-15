@@ -2,18 +2,11 @@
 name: feishu
 version: 0.4.1
 description: >-
-  Feishu (飞书, China) communication channel. WebSocket and webhook modes.
-  Use when: (1) replying to Feishu messages (DM or group @mentions),
-  (2) sending proactive messages or media (images, files) to Feishu users or groups,
-  (3) managing DM access control (dmPolicy: open/allowlist/owner, dmAllowFrom list),
-  (4) managing group access control (groupPolicy, per-group allowFrom, smart/mention modes),
-  (5) operating Feishu productivity surfaces via the bundled lark-cli — documents, sheets, slides,
-  multidim Base, calendar, tasks, mail, drive, wiki, OKR, approval, attendance,
-  video conferencing, minutes, Miaoda/Spark apps, native OpenAPI explorer
-  (see "Bundled Capability Modules" in SKILL.md body — full module index under references/),
-  (6) configuring the bot (admin CLI, markdown card settings, verification token),
-  (7) troubleshooting Feishu WebSocket or webhook issues.
-  Config at ~/zylos/components/feishu/config.json. Service: pm2 zylos-feishu.
+  Feishu (飞书, China) communication channel, WebSocket or webhook mode. Use when
+  replying to or sending messages and media (images, files) to Feishu users or
+  groups, managing DM or group access control, configuring the bot,
+  troubleshooting Feishu WebSocket or webhook issues, or operating Feishu docs,
+  sheets, calendar, tasks, mail, drive, wiki and more via the bundled lark-cli.
 type: communication
 
 lifecycle:
