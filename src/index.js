@@ -11,6 +11,7 @@ import './lib/load-env.js';
 import express from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
+import { Agent } from 'node:https';
 import path from 'path';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
@@ -1469,7 +1470,10 @@ function startWebSocket(creds) {
     domain: Lark.Domain.Feishu,
     loggerLevel: Lark.LoggerLevel.info,
     logger: createRedactingLogger(),
-    autoReconnect: true
+    autoReconnect: true,
+    ...(process.env.NODE_USE_ENV_PROXY === '1'
+      ? { agent: new Agent({ proxyEnv: process.env }) }
+      : {})
   });
 
   console.log('[feishu] Connecting to Feishu via WebSocket...');
