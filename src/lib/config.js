@@ -215,7 +215,7 @@ export function getCredentials() {
 }
 
 /**
- * Get proxy config for axios
+ * Use the component proxy when configured, otherwise let axios use its environment.
  */
 export function getProxyConfig() {
   const cfg = getConfig();
@@ -225,5 +225,5 @@ export function getProxyConfig() {
       port: cfg.proxy.port
     };
   }
-  return false;
+  return undefined;
 }

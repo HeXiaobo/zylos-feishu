@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-17
+
+### Fixed
+- **Feishu API and media requests work behind the sandbox proxy** (#69,
+  fixes #68). `axios` is upgraded to 1.22.0 and an `overrides` entry makes
+  the Feishu SDK share the same copy, so HTTPS requests through a proxy use
+  CONNECT instead of being rejected by the sandbox gateway. When no
+  component proxy is configured, `getProxyConfig()` now returns `undefined`
+  instead of `false`, so axios uses the environment proxy; a configured
+  component proxy still takes precedence.
+- **The WebSocket connection works behind the sandbox proxy** (#70, fixes
+  #68). When `NODE_USE_ENV_PROXY=1` (the sandbox switch), `WSClient` gets an
+  `https.Agent` built with `proxyEnv`, so the WebSocket handshake and
+  reconnects go through the proxy. Outside the sandbox, and in webhook
+  mode, nothing changes.
+
+### Upgrade notes
+- **Hosts that set `HTTPS_PROXY`:** media requests (image and file upload
+  and download) now go through that proxy, unless `NO_PROXY` excludes the
+  Feishu hosts or a component proxy is configured. Before 0.4.3 they ignored
+  the environment proxy and connected directly.
+
 ## [0.4.2] - 2026-12-15
 
 ### Changed
