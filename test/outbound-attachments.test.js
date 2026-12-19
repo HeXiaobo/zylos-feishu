@@ -61,7 +61,8 @@ const preload = dataModule(`
 function fixture(t, enabled = true) {
   const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'feishu-outbound-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const dataDir = path.join(home, 'zylos/components/feishu');
+  const zylosDir = path.join(home, 'zylos');
+  const dataDir = path.join(zylosDir, 'components', 'feishu');
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ enabled, message: { useMarkdownCard: true } }));
   const file = path.join(home, 'actual.bin');
@@ -74,7 +75,7 @@ function fixture(t, enabled = true) {
       encoding: 'utf8',
       timeout: 15000,
       input: fields && JSON.stringify({ ...packet, ...fields }),
-      env: { ...process.env, HOME: home, FEISHU_INTERNAL_SECRET: 'fixture-history-token', ...env },
+      env: { ...process.env, HOME: home, ZYLOS_DIR: zylosDir, FEISHU_INTERNAL_SECRET: 'fixture-history-token', ...env },
     });
     assert.ifError(child.error);
     const events = child.stdout.split('\n').filter(line => line.startsWith('MOCK:'));

@@ -7,17 +7,15 @@
  *   - webhook: Express HTTP server for receiving webhook events
  */
 
-import dotenv from 'dotenv';
+import './lib/load-env.js';
 import express from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
+import { Agent } from 'node:https';
 import path from 'path';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
-// Load .env from ~/zylos/.env (absolute path, not cwd-dependent)
-dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
-
-import { getConfig, watchConfig, saveConfig, DATA_DIR, getCredentials, stopWatching } from './lib/config.js';
+import { getConfig, watchConfig, saveConfig, DATA_DIR, getCredentials, stopWatching, MISSING_CREDENTIALS_MESSAGE } from './lib/config.js';
 import { downloadImage, downloadFile, sendMessage, replyToMessage, extractPermissionError, addReaction, removeReaction, listMessages } from './lib/message.js';
 import { getUserInfo } from './lib/contact.js';
 import { listChatMembers } from './lib/chat.js';
@@ -1472,7 +1470,10 @@ function startWebSocket(creds) {
     domain: Lark.Domain.Feishu,
     loggerLevel: Lark.LoggerLevel.info,
     logger: createRedactingLogger(),
-    autoReconnect: true
+    autoReconnect: true,
+    ...(process.env.NODE_USE_ENV_PROXY === '1'
+      ? { agent: new Agent({ proxyEnv: process.env }) }
+      : {})
   });
 
   console.log('[feishu] Connecting to Feishu via WebSocket...');
@@ -1668,7 +1669,7 @@ process.on('SIGTERM', shutdown);
 const creds = getCredentials();
 
 if (!creds.app_id || !creds.app_secret) {
-  console.error('[feishu] FEISHU_APP_ID and FEISHU_APP_SECRET must be set in ~/zylos/.env');
+  console.error(`[feishu] ${MISSING_CREDENTIALS_MESSAGE}`);
   process.exit(1);
 }
 

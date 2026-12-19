@@ -13,6 +13,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordinary files follow as native file messages with their original names.
   The entire batch is checked before upload.
 
+## [0.4.3] - 2026-12-17
+
+### Fixed
+- **Feishu API and media requests work behind the sandbox proxy** (#69,
+  fixes #68). `axios` is upgraded to 1.22.0 and an `overrides` entry makes
+  the Feishu SDK share the same copy, so HTTPS requests through a proxy use
+  CONNECT instead of being rejected by the sandbox gateway. When no
+  component proxy is configured, `getProxyConfig()` now returns `undefined`
+  instead of `false`, so axios uses the environment proxy; a configured
+  component proxy still takes precedence.
+- **The WebSocket connection works behind the sandbox proxy** (#70, fixes
+  #68). When `NODE_USE_ENV_PROXY=1` (the sandbox switch), `WSClient` gets an
+  `https.Agent` built with `proxyEnv`, so the WebSocket handshake and
+  reconnects go through the proxy. Outside the sandbox, and in webhook
+  mode, nothing changes.
+
+### Upgrade notes
+- **Hosts that set `HTTPS_PROXY`:** media requests (image and file upload
+  and download) now go through that proxy, unless `NO_PROXY` excludes the
+  Feishu hosts or a component proxy is configured. Before 0.4.3 they ignored
+  the environment proxy and connected directly.
+
+## [0.4.2] - 2026-12-15
+
+### Changed
+- **Shorter SKILL.md description** (#66). The description now carries only
+  when to use the skill and what it covers (953 → 404 bytes) and names every
+  bundled lark-cli module; the operating details stay in the skill body. Less
+  of every session's context goes to this skill before it is loaded.
+
+### Fixed
+- **Data paths follow `ZYLOS_DIR`** (#61). The data directory resolves to
+  `ZYLOS_DIR/components/feishu`, falling back to `~/zylos/components/feishu`
+  as before; reads, saves, the config watcher, the install/upgrade hooks and
+  the standalone PM2 working directory and logs all use it. The setup hint
+  looks up the domain under the same root. Tests set their own `ZYLOS_DIR`
+  so they no longer touch a real installation (#62).
+- **App credentials load from the Zylos environment** (#65). The service,
+  hooks and scripts read `FEISHU_APP_ID` / `FEISHU_APP_SECRET` from
+  `ZYLOS_DIR/.env`, falling back to `~/zylos/.env`; variables already set in
+  the process environment take precedence. SKILL.md declares both variables
+  so a sandboxed install can have them projected once the owner approves
+  them in `sandbox.env`.
+
 ## [0.4.1] - 2026-11-21
 
 ### Fixed

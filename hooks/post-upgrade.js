@@ -15,6 +15,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { DATA_DIR } from '../src/lib/config.js';
 import {
   requireMinCoreVersion,
   installLarkCliBinary,
@@ -50,8 +51,6 @@ function atomicWriteJSON(filePath, obj) {
   }
 }
 
-const HOME = process.env.HOME;
-const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
 const configPath = path.join(DATA_DIR, 'config.json');
 
 console.log('[post-upgrade] Running feishu-specific migrations...\n');
