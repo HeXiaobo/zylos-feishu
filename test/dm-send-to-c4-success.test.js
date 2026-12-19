@@ -18,13 +18,13 @@ function functionSource(startMarker, endMarker) {
 const SEND_TO_C4 = functionSource('async function sendToC4(', '\nfunction executeC4Receive(');
 const HANDLE_MESSAGE = functionSource('async function handleMessage(', '\nfunction persistInboundMessage(');
 
-function makeHarness(scenario, { ownerBound = true, dmAllowed = true } = {}) {
+function makeHarness(scenario, { ownerBound = true, dmAllowed = true, assistantAck = true } = {}) {
   let c4Calls = 0;
   let workIntakeCalls = 0;
   let typingSettles = 0;
   let ownerBindCalls = 0;
   const response = {
-    assistantResponse: { requestId: 'assistant-request-1' },
+    ...(assistantAck && { assistantResponse: { requestId: 'assistant-request-1' } }),
     workIntake: { decision: 'create_task' },
   };
   const sandbox = {
@@ -107,6 +107,12 @@ function makeHarness(scenario, { ownerBound = true, dmAllowed = true } = {}) {
 test('ordinary private message completes the real sendToC4 success path', async () => {
   const harness = makeHarness('ordinary');
   await harness.run();
+  assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 0, typingSettles: 0, ownerBindCalls: 0 });
+});
+
+test('ordinary private message succeeds without assistant acknowledgement on older c4-receive', async () => {
+  const harness = makeHarness('ordinary', { assistantAck: false });
+  await assert.doesNotReject(harness.run());
   assert.deepEqual(harness.counts(), { c4Calls: 1, workIntakeCalls: 0, typingSettles: 0, ownerBindCalls: 0 });
 });
 
