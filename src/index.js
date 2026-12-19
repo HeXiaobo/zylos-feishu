@@ -1549,6 +1549,9 @@ async function sendToC4(
   const response = delivered.response;
   if (
     requiresAssistantResponse({ assistantRequest, workIntakeEnvelope, response })
+    // Core 1.0.x/1.1.x may not return an assistant-response acknowledgement.
+    // Only require it when c4-receive advertises --assistant-request-id.
+    && c4ReceiveSupportsOption('--assistant-request-id')
     && response?.assistantResponse?.requestId !== assistantRequest.requestId
   ) {
     const failure = new Error('assistant response stream was not accepted');
