@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--assistant-request-id`. This keeps Core 1.0.x/1.1.x compatible and avoids
   retrying a message that C4 already accepted.
 
+## [0.4.103] - 2026-12-09
+
 ### Fixed
 - Failure notice dedupe reservations are committed only after delivery; failed sends release the request and conversation reservation for a same-UUID retry.
 - Response stream sweeps retry pending terminal renders and persist typing-done cleanup intent until its marker is written.
