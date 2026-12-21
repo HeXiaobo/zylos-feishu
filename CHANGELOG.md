@@ -5,13 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0]
+## [0.5.0] - 2026-12-22
 
 ### Added
-- **Native C4 attachments.** Feishu accepts stdin delivery packets with up to
-  ten attachments. Images appear with the caption in a rich-text post, and
-  ordinary files follow as native file messages with their original names.
-  The entire batch is checked before upload.
+- **Native C4 attachments** (#59, related to #58). Feishu accepts stdin
+  delivery packets with up to ten attachments. Images appear with the
+  caption in a rich-text post, and ordinary files follow as native file
+  messages with their original names. @mentions in the caption are kept in
+  the image post. The entire batch is checked before upload: if any
+  attachment is missing, not a regular file, empty or over the size limit,
+  nothing is sent.
+
+### Fixed
+- **Empty attachments are reported as empty** (#75, fixes #73). An empty
+  file now fails with `Attachment N: file is empty` instead of
+  `file size must be between 1 and N bytes`. The message for an oversized
+  file is unchanged.
 
 ## [0.4.3] - 2026-12-17
 

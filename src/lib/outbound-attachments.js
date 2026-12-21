@@ -46,7 +46,8 @@ export async function withOpenAttachments(attachments, send) {
         opened.push({ ...item, handle });
         const stat = await handle.stat();
         if (!stat.isFile()) throw new Error('expected a regular file');
-        if (!stat.size || stat.size > limits[item.kind]) {
+        if (!stat.size) throw new Error('file is empty');
+        if (stat.size > limits[item.kind]) {
           throw new Error(`file size must be between 1 and ${limits[item.kind]} bytes`);
         }
         opened.at(-1).size = stat.size;

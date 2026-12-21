@@ -236,11 +236,18 @@ test('rejects the entire batch before uploading any files', t => {
     attach('file', 'missing.pdf', path.join(home, 'missing.pdf')),
     attach('file', 'directory', home),
     attach('file', 'alias.bin', link),
-    attach('file', 'empty.txt', empty),
-    attach('image', 'large.png', oversized),
   ]) {
     const result = send({ attachments: [first, invalid] });
     assert.equal(result.status, 1, invalid.path);
+    assert.deepEqual(result.calls, [], invalid.path);
+  }
+  for (const [invalid, message] of [
+    [attach('file', 'empty.txt', empty), 'Attachment 2: file is empty'],
+    [attach('image', 'large.png', oversized), `Attachment 2: file size must be between 1 and ${10 * 1024 ** 2} bytes`],
+  ]) {
+    const result = send({ attachments: [first, invalid] });
+    assert.equal(result.status, 1, invalid.path);
+    assert.ok(result.stderr.includes(message), result.stderr);
     assert.deepEqual(result.calls, [], invalid.path);
   }
   for (const attachments of [[], Array(11).fill(first)]) {
