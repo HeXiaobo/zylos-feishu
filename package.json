@@ -1,6 +1,6 @@
 {
   "name": "zylos-feishu",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "description": "Feishu communication channel",
   "type": "module",
   "main": "src/index.js",

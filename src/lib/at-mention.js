@@ -1,5 +1,5 @@
 /**
- * @-mention syntax conversion for interactive (card) messages.
+ * @-mention syntax conversion for cards and rich-text posts.
  *
  * Feishu accepts two different @-mention syntaxes, and which one is valid depends
  * on the message type:
@@ -71,4 +71,24 @@ export function convertAtMentionsForCard(text) {
       return id ? `<at id=${id}></at>` : whole;
     }),
   );
+}
+
+/** Build one post paragraph from plain text and native mention nodes. */
+export function buildPostTextParagraph(text) {
+  const nodes = [];
+  let offset = 0;
+  for (const match of text.matchAll(AT_TEXT_TAG)) {
+    const [tag, doubleQuoted, singleQuoted, bare] = match;
+    const userId = doubleQuoted ?? singleQuoted ?? bare;
+    if (!userId) continue;
+    if (match.index > offset) {
+      nodes.push({ tag: 'text', text: text.slice(offset, match.index) });
+    }
+    nodes.push({ tag: 'at', user_id: userId });
+    offset = match.index + tag.length;
+  }
+  if (offset < text.length) {
+    nodes.push({ tag: 'text', text: text.slice(offset) });
+  }
+  return nodes;
 }

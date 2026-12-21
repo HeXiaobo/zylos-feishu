@@ -1,6 +1,6 @@
 ---
 name: feishu
-version: 0.4.3
+version: 0.5.0
 description: >-
   Feishu (飞书, China) channel, WebSocket or webhook mode. Use to reply to or
   send messages and media to Feishu users or groups, manage DM or group access,
@@ -9,6 +9,12 @@ description: >-
   drive, wiki, OKR, approval, attendance, video meetings, minutes, Miaoda/Spark
   apps, OpenAPI.
 type: communication
+
+c4:
+  delivery: stdin
+
+c4_capabilities:
+  attachments: true
 
 lifecycle:
   npm: true
@@ -172,6 +178,7 @@ conversation the message belongs to. The message is still sent as a plain
 message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
 still works (see [Session Groups](#session-groups-multi-session-core)).
 To reply, use the `reply via` path exactly as given.
+Send attachments per the comm-bridge rules.
 
 ```bash
 # Via C4 bridge (standard path — always use stdin form)

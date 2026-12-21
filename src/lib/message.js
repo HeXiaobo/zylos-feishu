@@ -218,14 +218,19 @@ export async function downloadImage(messageId, imageKey, savePath) {
 /**
  * Upload image to Feishu
  */
-export async function uploadImage(imagePath, imageType = 'message') {
+export async function uploadImage(imagePath, imageType = 'message', attachment) {
   try {
     const token = await getAccessToken();
     const proxy = getProxyConfig();
 
     const form = new FormData();
     form.append('image_type', imageType);
-    form.append('image', fs.createReadStream(imagePath));
+    const image = uploadStream(imagePath, attachment);
+    if (attachment) {
+      form.append('image', image, { filename: attachment.name, knownLength: attachment.size });
+    } else {
+      form.append('image', image);
+    }
 
     const res = await axios({
       method: 'POST',
@@ -316,17 +321,27 @@ function inferFileType(ext) {
 /**
  * Upload file to Feishu
  */
-export async function uploadFile(filePath, fileType) {
+function uploadStream(filePath, attachment) {
+  return fs.createReadStream(filePath, attachment && {
+    fd: attachment.handle.fd,
+    autoClose: false,
+    start: 0,
+    end: attachment.size - 1,
+  });
+}
+
+export async function uploadFile(filePath, fileType, attachment) {
   const client = getClient();
 
   try {
-    if (!fileType) fileType = inferFileType(path.extname(filePath));
+    const name = attachment?.name ?? path.basename(filePath);
+    if (!fileType) fileType = inferFileType(path.extname(name));
 
     const res = await client.im.file.create({
       data: {
         file_type: fileType,
-        file_name: path.basename(filePath),
-        file: fs.createReadStream(filePath),
+        file_name: name,
+        file: uploadStream(filePath, attachment),
       },
     });
 

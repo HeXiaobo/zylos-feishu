@@ -18,9 +18,10 @@ import path from 'path';
 
 import { getConfig, DATA_DIR } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
-import { convertAtMentionsForCard } from '../src/lib/at-mention.js';
+import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-mention.js';
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
-import { sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
+import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
+import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
 
 // Same log redaction as the service (src/lib/redact.js).
 installConsoleRedaction();
@@ -29,17 +30,14 @@ const TYPING_DIR = path.join(DATA_DIR, 'typing');
 
 const MAX_LENGTH = 2000;  // Feishu message max length
 
-// Parse arguments
-const args = process.argv.slice(2);
-if (args.length < 2) {
-  console.error('Usage: send.js <endpoint_id> <message>');
-  console.error('       send.js <endpoint_id> "[MEDIA:image]/path/to/image.png"');
-  console.error('       send.js <endpoint_id> "[MEDIA:file]/path/to/file.pdf"');
+let outbound;
+try {
+  outbound = readOutbound(process.argv.slice(2), () => fs.readFileSync(0, 'utf8'));
+} catch (error) {
+  console.error(`Error: ${error instanceof SyntaxError ? 'Invalid delivery packet JSON' : error.message}`);
   process.exit(1);
 }
-
-const rawEndpoint = args[0];
-const message = args.slice(1).join(' ');
+const { endpoint: rawEndpoint, text: message, attachments } = outbound;
 
 /**
  * Parse structured endpoint string.
@@ -66,7 +64,7 @@ function parseEndpoint(endpoint) {
 const parsedEndpoint = parseEndpoint(rawEndpoint);
 const endpointId = parsedEndpoint.chatId;
 
-if (message.trim() === '[SKIP]') {
+if (!attachments.length && message.trim() === '[SKIP]') {
   markTypingDone(parsedEndpoint.msg);
   process.exit(0);
 }
@@ -375,6 +373,69 @@ async function sendMedia(type, filePath) {
   }
 }
 
+async function sendAttachmentMessage(content, type, isFirstChunk) {
+  const { chatId, root } = parsedEndpoint;
+  const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
+  let result;
+  if (replyTarget) {
+    result = await replyToMessage(replyTarget, content, type, threadOpts());
+    if (result.success) return;
+    if (root && root !== replyTarget) {
+      result = await replyToMessage(root, content, type, threadOpts());
+      if (result.success) return;
+    }
+  }
+  result = await sendMessage(chatId, content, 'chat_id', type);
+  if (!result.success) throw new Error(result.message);
+}
+
+async function sendAttachments(files) {
+  const images = [];
+  const fileMessages = [];
+  for (const attachment of files) {
+    if (attachment.kind === 'image') {
+      const result = await uploadImage(attachment.path, 'message', attachment);
+      if (!result.success) throw new Error(result.message);
+      images.push({ tag: 'img', image_key: result.imageKey });
+    } else {
+      const result = await uploadFile(attachment.path, undefined, attachment);
+      if (!result.success) throw new Error(result.message);
+      fileMessages.push({ file_key: result.fileKey });
+    }
+  }
+
+  const useCard = config.message?.useMarkdownCard && hasMarkdownContent(message);
+  const chunks = message.trim() ? splitMessage(message, MAX_LENGTH) : [];
+  let sent = 0;
+  for (const [index, chunk] of chunks.entries()) {
+    if (images.length && index === chunks.length - 1) {
+      const body = useCard
+        ? [{ tag: 'md', text: chunk }]
+        : buildPostTextParagraph(chunk);
+      const content = [body, ...images.map(image => [image])];
+      await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
+    } else if (useCard) {
+      const isFirstChunk = sent++ === 0;
+      const card = buildMarkdownCard(convertAtMentionsForCard(chunk));
+      try {
+        await sendAttachmentMessage(card, 'interactive', isFirstChunk);
+      } catch (error) {
+        console.log('[feishu] Card send failed, falling back to text:', error.message);
+        await sendAttachmentMessage(chunk, 'text', isFirstChunk);
+      }
+    } else {
+      await sendAttachmentMessage(chunk, 'text', sent++ === 0);
+    }
+  }
+  if (!chunks.length && images.length) {
+    const content = images.map(image => [image]);
+    await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
+  }
+  for (const file of fileMessages) {
+    await sendAttachmentMessage(file, 'file', sent++ === 0);
+  }
+}
+
 /**
  * Write a typing-done marker file so index.js can remove the typing indicator.
  * The marker file name is the original trigger message ID.
@@ -395,7 +456,7 @@ function markTypingDone(msgId) {
 /**
  * Notify index.js to record the bot's outgoing message into in-memory history.
  */
-async function recordOutgoing(text) {
+async function recordOutgoing(text, names = []) {
   let internalSecret = process.env.FEISHU_INTERNAL_SECRET;
   if (!internalSecret) {
     // Fallback: read token from file (written by index.js at startup)
@@ -409,7 +470,10 @@ async function recordOutgoing(text) {
     return;
   }
   const port = config.webhook_port || 3458;
-  const safeText = String(text || '').slice(0, 4000);
+  const mediaText = names.length ? names.map(name => `[sent attachment: ${name}]`).join('\n') : '';
+  const safeText = mediaText
+    ? [text.slice(0, Math.max(0, 3999 - mediaText.length)), mediaText].filter(Boolean).join('\n').slice(0, 4000)
+    : String(text || '').slice(0, 4000);
   const body = JSON.stringify({
     chatId: parsedEndpoint.chatId,
     threadId: parsedEndpoint.thread || null,
@@ -435,7 +499,10 @@ async function recordOutgoing(text) {
 
 async function send() {
   try {
-    if (mediaMatch) {
+    if (attachments.length) {
+      await withOpenAttachments(attachments, sendAttachments);
+      await recordOutgoing(message, attachments.map(({ name }) => name));
+    } else if (mediaMatch) {
       const [, mediaType, mediaPath] = mediaMatch;
       await sendMedia(mediaType, mediaPath);
       await recordOutgoing(mediaType === 'image' ? '[sent image]' : '[sent file]');
