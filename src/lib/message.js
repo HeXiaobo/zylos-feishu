@@ -357,6 +357,47 @@ export async function uploadFile(filePath, fileType, attachment) {
 }
 
 /**
+ * Split markdown at standalone horizontal rules so each card section can be
+ * copied independently in Feishu. The separator itself is presentation only.
+ */
+export function buildMarkdownElements(text) {
+  const source = typeof text === 'string' ? text : String(text ?? '');
+  const sections = [];
+  let section = [];
+  let inCodeFence = false;
+  for (const line of source.split('\n')) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) inCodeFence = !inCodeFence;
+    if (!inCodeFence && /^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      if (section.join('\n').trim()) sections.push(section.join('\n').trim());
+      section = [];
+    } else {
+      section.push(line);
+    }
+  }
+  if (section.join('\n').trim()) sections.push(section.join('\n').trim());
+  return (sections.length ? sections : ['']).map(content => ({ tag: 'markdown', content }));
+}
+
+/**
+ * Return the short plain text Feishu shows in a chat list for a card.
+ */
+export function buildCardSummary(text, maxLength = 120) {
+  const source = typeof text === 'string' ? text : String(text ?? '');
+  const summary = source
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^(?:---+|\*\*\*+|___+)$/gm, '')
+    .replace(/[*_~`>#]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!summary) return '';
+  if (summary.length <= maxLength) return summary;
+  return `${summary.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
+/**
  * Build a Feishu interactive card with markdown content.
  * Cards render markdown properly (code blocks, tables, links, etc.)
  * Uses schema 2.0 format for proper markdown rendering.
@@ -366,14 +407,10 @@ export function buildMarkdownCard(text) {
     schema: '2.0',
     config: {
       wide_screen_mode: true,
+      summary: { content: buildCardSummary(text) },
     },
     body: {
-      elements: [
-        {
-          tag: 'markdown',
-          content: text,
-        },
-      ],
+      elements: buildMarkdownElements(text),
     },
   };
 }

@@ -22,6 +22,7 @@ import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
 import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
 import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
+import { initMention, buildMentionContent, buildMentionMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
 
 // Same log redaction as the service (src/lib/redact.js).
 installConsoleRedaction();
@@ -74,6 +75,21 @@ const config = getConfig();
 if (!config.enabled) {
   console.error('Error: feishu is disabled in config');
   process.exit(1);
+}
+
+// Load the configured fallback map before resolving the target chat's members.
+initMention();
+
+async function buildMentionContext() {
+  const { chatId, type } = parsedEndpoint;
+  if (type === 'p2p' || !chatId) return {};
+  try {
+    const resolved = await resolveMentionMapForChat(chatId);
+    return { map: resolved.map, liveNames: resolved.liveNames, chatId: resolved.chatId };
+  } catch (err) {
+    console.warn(`[feishu] Mention context resolution failed, using fallback map: ${err.message}`);
+    return { chatId };
+  }
 }
 
 // Parse media prefix
@@ -194,7 +210,7 @@ async function sendCardChunk(chunk, isFirstChunk) {
   // it is the only one documented for c4-send and the one that works on the
   // text path — so convert here, or every mention in a markdown-bearing message
   // renders as literal text and notifies nobody. See src/lib/at-mention.js.
-  const cardChunk = convertAtMentionsForCard(chunk);
+  const cardChunk = convertAtMentionsForCard(buildMentionMarkdown(chunk, await buildMentionContext()));
   // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
   let result;
@@ -274,13 +290,15 @@ async function sendText(endpoint, text) {
 async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
   const { chatId, type } = parsedEndpoint;
   const isDM = type === 'p2p';
+  const mentionContext = await buildMentionContext();
+  const mention = buildMentionContent(chunk, mentionContext);
   // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
   let result;
 
   if (replyTarget) {
     try {
-      result = await replyToMessage(replyTarget, chunk, 'text', threadOpts());
+      result = await replyToMessage(replyTarget, mention.content, mention.msgType, threadOpts());
     } catch (err) {
       console.log('[feishu] Reply threw, falling back:', err.message);
       result = { success: false };
@@ -289,12 +307,12 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
       console.log('[feishu] Reply failed, falling back:', result.message);
       result = isDM
         ? await sendMessage(chatId, chunk, 'chat_id', 'text')
-        : await sendToGroup(endpoint, chunk);
+        : await sendToGroup(endpoint, mention.content, mention.msgType);
     }
   } else if (isDM) {
-    result = await sendMessage(chatId, chunk, 'chat_id', 'text');
+    result = await sendMessage(chatId, mention.content, 'chat_id', mention.msgType);
   } else {
-    result = await sendToGroup(endpoint, chunk);
+    result = await sendToGroup(endpoint, mention.content, mention.msgType);
   }
 
   return result;

@@ -45,7 +45,7 @@ const CODE_SPAN = /(```[\s\S]*?```|`[^`\n]*`)/g;
  * An unterminated fence matches nothing and is treated as ordinary text, which
  * keeps a stray backtick from disabling conversion for the rest of the message.
  */
-function mapOutsideCode(text, fn) {
+export function mapOutsideCode(text, fn) {
   return text
     .split(CODE_SPAN)
     .map((segment, i) => (i % 2 === 1 ? segment : fn(segment)))
