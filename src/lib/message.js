@@ -12,19 +12,6 @@ import { getCredentials, getProxyConfig } from './config.js';
 /**
  * Get fresh access token for direct API calls
  */
-/**
- * Preserve actionable Feishu API codes and messages from transport failures.
- */
-export function sendFailureResult(err) {
-  const data = err?.response?.data;
-  if (data && typeof data === 'object' && (data.code !== undefined || data.msg)) {
-    const result = { success: false, message: data.msg || err.message };
-    if (data.code !== undefined) result.code = data.code;
-    return result;
-  }
-  return { success: false, message: err?.message };
-}
-
 async function getAccessToken() {
   const creds = getCredentials();
   const proxy = getProxyConfig();
@@ -44,13 +31,7 @@ async function getAccessToken() {
 /**
  * Send message to a chat (group or individual)
  */
-export async function sendMessage(
-  receiveId,
-  content,
-  receiveIdType = 'chat_id',
-  msgType = 'text',
-  options = {},
-) {
+export async function sendMessage(receiveId, content, receiveIdType = 'chat_id', msgType = 'text') {
   const client = getClient();
 
   let messageContent;
@@ -61,16 +42,13 @@ export async function sendMessage(
   }
 
   try {
-    const data = {
-      receive_id: receiveId,
-      msg_type: msgType,
-      content: messageContent,
-    };
-    if (typeof options.uuid === 'string' && options.uuid !== '') data.uuid = options.uuid;
-    if (typeof options.replyInThread === 'boolean') data.reply_in_thread = options.replyInThread;
     const res = await client.im.message.create({
       params: { receive_id_type: receiveIdType },
-      data,
+      data: {
+        receive_id: receiveId,
+        msg_type: msgType,
+        content: messageContent,
+      },
     });
 
     if (res.code === 0) {
@@ -97,7 +75,7 @@ export async function sendMessage(
       };
     }
   } catch (err) {
-    return sendFailureResult(err);
+    return { success: false, message: err.message };
   }
 }
 
@@ -105,7 +83,7 @@ export async function sendMessage(
  * Reply to a specific message (used for thread/topic routing and reply threading).
  * Uses the im.message.reply API to create a reply in the same thread.
  */
-export async function replyToMessage(messageId, content, msgType = 'text', options = {}) {
+export async function replyToMessage(messageId, content, msgType = 'text', { replyInThread = false } = {}) {
   const client = getClient();
 
   let messageContent;
@@ -116,15 +94,13 @@ export async function replyToMessage(messageId, content, msgType = 'text', optio
   }
 
   try {
-    const data = {
-      msg_type: msgType,
-      content: messageContent,
-    };
-    if (typeof options.uuid === 'string' && options.uuid !== '') data.uuid = options.uuid;
-    if (options.replyInThread === true) data.reply_in_thread = true;
     const res = await client.im.message.reply({
       path: { message_id: messageId },
-      data,
+      data: {
+        msg_type: msgType,
+        content: messageContent,
+        ...(replyInThread ? { reply_in_thread: true } : {}),
+      },
     });
 
     if (res.code === 0) {
@@ -141,7 +117,7 @@ export async function replyToMessage(messageId, content, msgType = 'text', optio
       };
     }
   } catch (err) {
-    return sendFailureResult(err);
+    return { success: false, message: err.message };
   }
 }
 
@@ -211,103 +187,6 @@ function parseMessageContent(content, msgType) {
   }
 }
 
-// Keep the read-back contract in one place. `user_card_content` is required
-// for Schema 2.0 cards; without it Feishu may return only the client-upgrade
-// placeholder instead of the card's original body.
-export const MESSAGE_GET_PARAMS = Object.freeze({
-  user_id_type: 'open_id',
-  card_msg_content_type: 'user_card_content',
-});
-
-function normalizeMessageReadOptions(options = {}) {
-  if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('message read options must be an object');
-  }
-  return {
-    client: options.client,
-    request: options.request || axios,
-    getToken: options.getToken || getAccessToken,
-  };
-}
-
-function normalizeMessageId(messageId) {
-  if (typeof messageId !== 'string' || messageId.trim() === '') {
-    throw new TypeError('messageId must be a non-empty string');
-  }
-  return messageId.trim();
-}
-
-async function readMessage(messageId, options = {}) {
-  const id = normalizeMessageId(messageId);
-  const { client, request, getToken } = normalizeMessageReadOptions(options);
-  if (client) {
-    if (typeof client.im?.message?.get !== 'function') {
-      throw new TypeError('client.im.message.get must be a function');
-    }
-    return client.im.message.get({
-      path: { message_id: id },
-      params: MESSAGE_GET_PARAMS,
-    });
-  }
-
-  const token = await getToken();
-  const params = new URLSearchParams(MESSAGE_GET_PARAMS);
-  return request({
-    method: 'GET',
-    url: `https://open.feishu.cn/open-apis/im/v1/messages/${encodeURIComponent(id)}?${params}`,
-    headers: { Authorization: `Bearer ${token}` },
-    timeout: 30000,
-    proxy: getProxyConfig(),
-  });
-}
-
-function apiResponse(response, fromHttpRequest) {
-  return fromHttpRequest ? (response?.data ?? response) : response;
-}
-
-function parseMessageBody(raw, messageId) {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw !== 'string' || raw.trim() === '') {
-    throw new Error(`message ${messageId} has no readable body content`);
-  }
-  try {
-    return JSON.parse(raw);
-  } catch (error) {
-    throw new Error(`message ${messageId} body content is not valid JSON`, { cause: error });
-  }
-}
-
-/**
- * Read the original content of an interactive card.
- *
- * The optional request/getToken hooks are a test seam. Production passes the
- * configured SDK client so Feishu/Lark domain selection stays centralized.
- */
-export async function getInteractiveCardContent(messageId, options = {}) {
-  const id = normalizeMessageId(messageId);
-  const normalized = normalizeMessageReadOptions(options);
-  try {
-    const response = await readMessage(id, normalized);
-    const body = apiResponse(response, !normalized.client);
-    const item = body?.code === 0 ? body.data?.items?.[0] : null;
-    if (!item) {
-      return {
-        success: false,
-        message: `API error: ${body?.msg || 'interactive card content unavailable'}`,
-        ...(body?.code === undefined ? {} : { code: body.code }),
-      };
-    }
-    return {
-      success: true,
-      content: parseMessageBody(item.body?.content ?? item.content, id),
-      mentions: item.mentions || [],
-    };
-  } catch (error) {
-    console.error(`[feishu] getInteractiveCardContent error for ${id}: ${error.message}`);
-    return { success: false, message: error.message };
-  }
-}
-
 /**
  * Download image from Feishu message
  */
@@ -339,14 +218,19 @@ export async function downloadImage(messageId, imageKey, savePath) {
 /**
  * Upload image to Feishu
  */
-export async function uploadImage(imagePath, imageType = 'message') {
+export async function uploadImage(imagePath, imageType = 'message', attachment) {
   try {
     const token = await getAccessToken();
     const proxy = getProxyConfig();
 
     const form = new FormData();
     form.append('image_type', imageType);
-    form.append('image', fs.createReadStream(imagePath));
+    const image = uploadStream(imagePath, attachment);
+    if (attachment) {
+      form.append('image', image, { filename: attachment.name, knownLength: attachment.size });
+    } else {
+      form.append('image', image);
+    }
 
     const res = await axios({
       method: 'POST',
@@ -437,17 +321,27 @@ function inferFileType(ext) {
 /**
  * Upload file to Feishu
  */
-export async function uploadFile(filePath, fileType) {
+function uploadStream(filePath, attachment) {
+  return fs.createReadStream(filePath, attachment && {
+    fd: attachment.handle.fd,
+    autoClose: false,
+    start: 0,
+    end: attachment.size - 1,
+  });
+}
+
+export async function uploadFile(filePath, fileType, attachment) {
   const client = getClient();
 
   try {
-    if (!fileType) fileType = inferFileType(path.extname(filePath));
+    const name = attachment?.name ?? path.basename(filePath);
+    if (!fileType) fileType = inferFileType(path.extname(name));
 
     const res = await client.im.file.create({
       data: {
         file_type: fileType,
-        file_name: path.basename(filePath),
-        file: fs.createReadStream(filePath),
+        file_name: name,
+        file: uploadStream(filePath, attachment),
       },
     });
 
@@ -463,6 +357,51 @@ export async function uploadFile(filePath, fileType) {
 }
 
 /**
+ * Split markdown at standalone horizontal rules so each card section can be
+ * copied independently in Feishu. The separator itself is presentation only.
+ */
+export function buildMarkdownElements(text) {
+  const source = typeof text === 'string' ? text : String(text ?? '');
+  const sections = [];
+  let section = [];
+  let inCodeFence = false;
+  const lines = source.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (/^(?:```|~~~)/.test(trimmed)) inCodeFence = !inCodeFence;
+    const isSetextHeading = index > 0 && lines[index - 1].trim() !== '' &&
+      (index < 2 || lines[index - 2].trim() === '') && /^---+$/.test(trimmed);
+    if (!inCodeFence && !isSetextHeading && /^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      if (section.join('\n').trim()) sections.push(section.join('\n').trim());
+      section = [];
+    } else {
+      section.push(line);
+    }
+  }
+  if (section.join('\n').trim()) sections.push(section.join('\n').trim());
+  return (sections.length ? sections : ['']).map(content => ({ tag: 'markdown', content }));
+}
+
+/**
+ * Return the short plain text Feishu shows in a chat list for a card.
+ */
+export function buildCardSummary(text, maxLength = 120) {
+  const source = typeof text === 'string' ? text : String(text ?? '');
+  const summary = source
+    .replace(/(?:```|~~~)[\s\S]*?(?:```|~~~)/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^(?:---+|\*\*\*+|___+)$/gm, '')
+    .replace(/[*_~`>#]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!summary) return '';
+  if (summary.length <= maxLength) return summary;
+  return `${summary.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
+/**
  * Build a Feishu interactive card with markdown content.
  * Cards render markdown properly (code blocks, tables, links, etc.)
  * Uses schema 2.0 format for proper markdown rendering.
@@ -472,14 +411,10 @@ export function buildMarkdownCard(text) {
     schema: '2.0',
     config: {
       wide_screen_mode: true,
+      summary: { content: buildCardSummary(text) },
     },
     body: {
-      elements: [
-        {
-          tag: 'markdown',
-          content: text,
-        },
-      ],
+      elements: buildMarkdownElements(text),
     },
   };
 }
@@ -617,46 +552,6 @@ export async function removeReaction(messageId, reactionId) {
     }
   } catch (err) {
     return { success: false, message: err.message };
-  }
-}
-
-/**
- * Remove every Typing reaction the bot itself added to a message.
- * Unlike removeReaction this does not need a locally-tracked reactionId, so it
- * clears an orphaned typing indicator even when the local presence state was
- * lost (e.g. the reply-refactor v1 composition adds reactions via its own
- * presence ledger rather than the legacy typing store).
- * @param {string} messageId - Message to clear typing reactions from
- * @param {{ getClient?: Function }} [deps]
- * @returns {{ success: boolean, removed: number, message?: string }}
- */
-export async function clearTypingReactions(messageId, { client = getClient() } = {}) {
-  let removed = 0;
-  try {
-    const list = await client.im.messageReaction.list({
-      path: { message_id: messageId },
-      params: { reaction_type: 'Typing', page_size: 50 },
-    });
-    if (list?.code !== 0 || !Array.isArray(list.data?.items)) {
-      return { success: false, removed: 0, message: list?.msg || 'reaction list failed' };
-    }
-    for (const item of list.data.items) {
-      // A bot can only delete reactions it added itself.
-      const isOwned = item.operator?.operator_type === 'app'
-        && (!item.reaction_id || true);
-      if (!isOwned || !item.reaction_id) continue;
-      try {
-        const del = await client.im.messageReaction.delete({
-          path: { message_id: messageId, reaction_id: item.reaction_id },
-        });
-        if (del?.code === 0) removed += 1;
-      } catch {
-        // single-reaction delete failure must not block the rest
-      }
-    }
-    return { success: true, removed };
-  } catch (err) {
-    return { success: false, removed, message: err.message };
   }
 }
 

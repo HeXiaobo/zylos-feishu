@@ -290,11 +290,9 @@ describe('context window helpers', () => {
 
 describe('src/index.js wiring (source checks)', () => {
   const RAW = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  const SRC = RAW.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, c => c.replace(/[^\n]/g, ' '))
+  const SRC = RAW.replace(/\/\*[\s\S]*?\*\//g, c => c.replace(/[^\n]/g, ' '))
     .split('\n').map(l => (/^\s*\/\//.test(l) ? '' : l)).join('\n');
-  const handleMessage = SRC.indexOf('async function handleMessage(');
-  const groupBranchStart = SRC.indexOf('const mentioned = mentionedAtIngress;', handleMessage);
-  const groupBranch = SRC.slice(groupBranchStart, SRC.indexOf('\nfunction startWebSocket', handleMessage));
+  const groupBranch = SRC.slice(SRC.indexOf("\n  if (chatType === 'group') {"), SRC.indexOf('\nfunction startWebSocket'));
 
   test('updateCursor is only reached through markCursorDelivered', () => {
     const calls = SRC.match(/\bupdateCursor\(/g) || [];
@@ -308,13 +306,10 @@ describe('src/index.js wiring (source checks)', () => {
     const ctx = groupBranch.indexOf('const contextMessages = await getGroupContext(chatId, messageId);');
     const marker = groupBranch.indexOf('const markCursorDelivered = createCursorMarker(');
     assert.ok(ctx >= 0 && marker > ctx);
-    const sends = groupBranch.match(/(?:await )?sendToC4\([\s\S]*?\);/g) || [];
-    assert.equal(sends.length, 4);
-    for (const statement of sends) {
-      assert.match(statement, /onSuccess:\s*(?:markCursorDelivered|workIntakeEnvelope\s*\?\s*async \(response\) => \{\s*markCursorDelivered\(\);)/,
-        'each group C4 send must advance the cursor only after Core accepts it');
-    }
-    assert.match(groupBranch, /const groupRejectReply = async \(notice\) => \{[\s\S]*?if \(notice === null\) \{[\s\S]*?markCursorDelivered\(\);/);
+    const sends = groupBranch.match(/sendToC4\([^\n]*\);/g);
+    assert.equal(sends.length, 5);
+    for (const s of sends) assert.equal(s, "sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);");
+    assert.match(groupBranch, /onStored: markCursorDelivered,/);
   });
 
   test('group context is read after the cursor; updateCursor refuses to move it back', () => {
@@ -325,8 +320,6 @@ describe('src/index.js wiring (source checks)', () => {
 
   test('DM sends never pass a cursor marker', () => {
     const dmBranch = SRC.slice(SRC.indexOf("\n  if (chatType === 'p2p') {"), SRC.indexOf("\n  if (chatType === 'group') {"));
-    for (const s of dmBranch.match(/sendToC4\([\s\S]*?\);/g) || []) {
-      assert.doesNotMatch(s, /markCursorDelivered/);
-    }
+    for (const s of dmBranch.match(/sendToC4\([^\n]*\);/g)) assert.equal(s, "sendToC4('feishu', endpoint, msg, rejectReply);");
   });
 });

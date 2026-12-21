@@ -21,8 +21,7 @@ import {
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'session-group.js');
 
-// Every script run gets its own HOME, so it never touches this host's cache,
-// credentials or the Feishu API.
+// Each script run uses a temporary home and component data directory.
 const tmpHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-session-group-'));
 const cacheFileIn = home => path.join(home, 'zylos/components/feishu/chat-type-cache.json');
 const tmpCachePath = () => path.join(tmpHome(), 'chat-type-cache.json');
@@ -126,7 +125,13 @@ test('throws on non-string input', () => {
 });
 
 // Query script agrees with the inbound mapping
-const scriptEnv = home => ({ ...process.env, HOME: home, FEISHU_APP_ID: '', FEISHU_APP_SECRET: '' });
+const scriptEnv = home => ({
+  ...process.env,
+  HOME: home,
+  ZYLOS_DIR: path.join(home, 'zylos'),
+  FEISHU_APP_ID: '',
+  FEISHU_APP_SECRET: '',
+});
 const runScript = (...args) => spawnSync(process.execPath, [SCRIPT, ...args],
   { encoding: 'utf8', env: scriptEnv(tmpHome()) });
 
@@ -261,7 +266,7 @@ test('recordChatType writes atomically, only on change, and ignores invalid inpu
 
 test('inbound handler records the chat type for every message, right after building the endpoint', () => {
   const src = fs.readFileSync(path.join(ROOT, 'src', 'index.js'), 'utf8');
-  assert.match(src, /import \{ sessionGroupFromEndpoint, recordChatType \} from '\.\/lib\/session-group\.js';/);
+  assert.match(src, /import \{ recordChatType \} from '\.\/lib\/session-group\.js';/);
   const handler = src.slice(src.indexOf('async function handleMessage('));
   const build = handler.indexOf('const endpoint = buildEndpoint(chatId, { chatType,');
   const record = handler.indexOf('recordChatType(chatId, chatType);');

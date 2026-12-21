@@ -1,15 +1,18 @@
 /**
  * Configuration loader for zylos-feishu
  *
- * Loads config from ~/zylos/components/feishu/config.json
- * Secrets from ~/zylos/.env (FEISHU_APP_ID, FEISHU_APP_SECRET)
+ * Loads config from components/feishu/config.json under the Zylos root.
+ * App credentials come from the host .env or the owner-approved sandbox environment.
+ * Core also projects approved variables into the sandbox .env read by lifecycle hooks.
  */
 
 import fs from 'fs';
 import path from 'path';
 
-const HOME = process.env.HOME;
-export const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
+export const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(process.env.HOME, 'zylos');
+export const ENV_PATH = path.join(ZYLOS_DIR, '.env');
+export const MISSING_CREDENTIALS_MESSAGE = 'FEISHU_APP_ID and FEISHU_APP_SECRET are required. On the host, set them in ZYLOS_DIR/.env (default ~/zylos/.env). In the sandbox, approve both variables in sandbox env.';
+export const DATA_DIR = path.join(ZYLOS_DIR, 'components', 'feishu');
 export const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 
 // Default configuration
@@ -23,7 +26,7 @@ export const DEFAULT_CONFIG = {
     encrypt_key: '',
     verification_token: ''
   },
-  // Owner (primary partner) - must be explicitly configured by a trusted operator
+  // Owner (primary partner) - auto-bound on first private chat
   owner: {
     bound: false,
     user_id: '',
@@ -34,23 +37,12 @@ export const DEFAULT_CONFIG = {
   dmPolicy: 'owner',
   // DM allowlist — user_id or open_id values (used when dmPolicy = 'allowlist')
   dmAllowFrom: [],
-  // Optional F2 member policy. null preserves the legacy dmPolicy behavior.
-  // Supported modes: owner, tenant_members, departments, allowlist.
-  // Non-owner modes require an exact tenantKey and are audited per decision.
-  memberAccessPolicy: null,
-  workIntake: {
-    enabled: false,
-    timeZone: 'Asia/Shanghai',
-    confirmationTtlMs: 15 * 60 * 1000,
-  },
   // Group policy: 'open' (all groups), 'allowlist' (only configured groups), 'disabled' (no groups)
   groupPolicy: 'allowlist',
   // Per-group configuration map
   // Format: { "oc_xxx": { name, mode, requireMention, allowFrom, historyLimit } }
   // mode: "mention" (respond to @mentions) or "smart" (receive all messages)
   groups: {},
-  // Bot-added group auto-allow is opt-in and disabled by default.
-  groupAutoallow: { enabled: false, internalTenantKeys: [] },
   // Legacy fields (kept for backward compatibility, migrated to groups on upgrade)
   // group_whitelist: { enabled: true },
   // allowed_groups: [],
@@ -64,14 +56,7 @@ export const DEFAULT_CONFIG = {
   // Message settings
   message: {
     context_messages: 10,
-    useMarkdownCard: true,
-    streamProcessDisplay: 'collapsible',
-    responseStreamQueuedTimeoutMs: 60_000,
-    responseStreamMainTimeoutMs: 900_000,
-    // Issue #65: task-driven status streams observe much longer windows,
-    // aligned with Core's 24h stale window for task streams.
-    responseStreamTaskQueuedTimeoutMs: 86_400_000,
-    responseStreamTaskMainTimeoutMs: 86_400_000,
+    useMarkdownCard: false
   }
 };
 
@@ -87,18 +72,7 @@ export function loadConfig() {
     if (fs.existsSync(CONFIG_PATH)) {
       const content = fs.readFileSync(CONFIG_PATH, 'utf8');
       const parsed = JSON.parse(content);
-      config = {
-        ...DEFAULT_CONFIG,
-        ...parsed,
-        workIntake: {
-          ...DEFAULT_CONFIG.workIntake,
-          ...(parsed.workIntake || {}),
-        },
-        groupAutoallow: {
-          ...DEFAULT_CONFIG.groupAutoallow,
-          ...(parsed.groupAutoallow || {}),
-        },
-      };
+      config = { ...DEFAULT_CONFIG, ...parsed };
       // Runtime backward-compat: derive groupPolicy from legacy group_whitelist,
       // but only if the file doesn't already have an explicit groupPolicy
       if (config.group_whitelist !== undefined && !('groupPolicy' in parsed)) {
@@ -121,7 +95,7 @@ export function loadConfig() {
           }
         } else {
           // Pre-whitelist era config → default to owner (safest default).
-          // An unconfigured owner fails closed; inbound messages never bootstrap ownership.
+          // Owner binding handles bootstrap: first DM user becomes owner.
           config.dmPolicy = 'owner';
         }
       }
@@ -144,41 +118,6 @@ export function getConfig() {
     loadConfig();
   }
   return config;
-}
-
-export function getStreamProcessDisplay(value = getConfig()) {
-  const configured = value?.message?.streamProcessDisplay;
-  return ['collapsible', 'answer_only'].includes(configured)
-    ? configured
-    : DEFAULT_CONFIG.message.streamProcessDisplay;
-}
-
-export function getResponseStreamQueuedTimeoutMs(value = getConfig()) {
-  const configured = value?.message?.responseStreamQueuedTimeoutMs;
-  return Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DEFAULT_CONFIG.message.responseStreamQueuedTimeoutMs;
-}
-
-export function getResponseStreamMainTimeoutMs(value = getConfig()) {
-  const configured = value?.message?.responseStreamMainTimeoutMs;
-  return Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DEFAULT_CONFIG.message.responseStreamMainTimeoutMs;
-}
-
-export function getResponseStreamTaskQueuedTimeoutMs(value = getConfig()) {
-  const configured = value?.message?.responseStreamTaskQueuedTimeoutMs;
-  return Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DEFAULT_CONFIG.message.responseStreamTaskQueuedTimeoutMs;
-}
-
-export function getResponseStreamTaskMainTimeoutMs(value = getConfig()) {
-  const configured = value?.message?.responseStreamTaskMainTimeoutMs;
-  return Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DEFAULT_CONFIG.message.responseStreamTaskMainTimeoutMs;
 }
 
 /**
@@ -276,7 +215,7 @@ export function getCredentials() {
 }
 
 /**
- * Get proxy config for axios
+ * Use the component proxy when configured, otherwise let axios use its environment.
  */
 export function getProxyConfig() {
   const cfg = getConfig();
@@ -286,5 +225,5 @@ export function getProxyConfig() {
       port: cfg.proxy.port
     };
   }
-  return false;
+  return undefined;
 }

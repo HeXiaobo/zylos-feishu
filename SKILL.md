@@ -1,20 +1,20 @@
 ---
 name: feishu
-version: 0.4.104
+version: 0.5.1
 description: >-
-  Feishu (飞书, China) communication channel. WebSocket and webhook modes.
-  Use when: (1) replying to Feishu messages (DM or group @mentions),
-  (2) sending proactive messages or media (images, files) to Feishu users or groups,
-  (3) managing DM access control (dmPolicy: open/allowlist/owner, dmAllowFrom list),
-  (4) managing group access control (groupPolicy, per-group allowFrom, smart/mention modes),
-  (5) operating Feishu productivity surfaces via the bundled lark-cli — documents, sheets, slides,
-  multidim Base, calendar, tasks, mail, drive, wiki, OKR, approval, attendance,
-  video conferencing, minutes, Miaoda/Spark apps, native OpenAPI explorer
-  (see "Bundled Capability Modules" in SKILL.md body — full module index under references/),
-  (6) configuring the bot (admin CLI, markdown card settings, verification token),
-  (7) troubleshooting Feishu WebSocket or webhook issues.
-  Config at ~/zylos/components/feishu/config.json. Service: pm2 zylos-feishu.
+  Feishu (飞书, China) channel, WebSocket or webhook mode. Use to reply to or
+  send messages and media to Feishu users or groups, manage DM or group access,
+  configure the bot, troubleshoot WebSocket or webhook issues, or operate Feishu
+  via the bundled lark-cli: docs, sheets, slides, Base, calendar, tasks, mail,
+  drive, wiki, OKR, approval, attendance, video meetings, minutes, Miaoda/Spark
+  apps, OpenAPI.
 type: communication
+
+c4:
+  delivery: stdin
+
+c4_capabilities:
+  attachments: true
 
 lifecycle:
   npm: true
@@ -33,7 +33,7 @@ lifecycle:
     - data/
 
 upgrade:
-  repo: HeXiaobo/zylos-feishu
+  repo: zylos-ai/zylos-feishu
   branch: main
 
 config:
@@ -45,6 +45,11 @@ config:
       sensitive: true
 
 next-steps: "BEFORE starting the service: 1) Ask user which connection mode to use: 'websocket' (Feishu SDK long connection, simpler setup) or 'webhook' (HTTP webhook, requires public URL). Write choice to connection_mode in ~/zylos/components/feishu/config.json. 2) If WEBHOOK mode: a) verification_token is REQUIRED — ask user to get it from open.feishu.cn/app Event Subscriptions page, write to config.bot.verification_token. b) encrypt_key is optional — if user provides it, write to config.bot.encrypt_key. c) Read domain from ~/zylos/.zylos/config.json and tell user to set Request URL: https://{domain}/feishu/webhook in Event Subscriptions. 3) If WEBSOCKET mode: tell user to go to open.feishu.cn/app Event Subscriptions and select long connection (长连接) mode. No webhook URL or verification token needed. 4) Both modes: user must enable Bot capability and subscribe to im.message.receive_v1 event. 5) Start the service (pm2 restart zylos-feishu)."
+
+sandbox:
+  env:
+    - FEISHU_APP_ID
+    - FEISHU_APP_SECRET
 
 http_routes:
   - path: /feishu/webhook
@@ -71,7 +76,11 @@ This skill bundles **27 capability modules** under `references/`, each operating
 **Prerequisites** (installed automatically by `zylos add feishu` / `zylos upgrade feishu` — see `hooks/post-install-shared.js`):
 - `lark-cli` binary on PATH (`npm install -g @larksuite/cli`).
 - 27 sub-skill folders under `references/lark-*/` (`npx xc-skills add larksuite/cli`).
-- App credentials in lark-cli's keychain (`~/.lark-cli/config.json` + AES-256-GCM encrypted file under `~/.local/share/lark-cli/`); pushed from `~/zylos/.env` automatically.
+- On the host, install and upgrade hooks sync App credentials from `ZYLOS_DIR/.env` (default `~/zylos/.env`) into the lark-cli keychain.
+
+A fresh sandbox install skips lark-cli credential sync until the owner approves the App ID and Secret in `sandbox.env`. After approval, the service and lifecycle hooks can read the projected values. A later upgrade or a credential sync rerun in the sandbox can use them.
+
+Sandbox hooks configure lark-cli in the sandbox HOME, which is temporary by default. With persistent HOME enabled, the CLI can reuse that state across sandbox runs. The agent's host-side lark-cli needs its own configuration. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
 
 **Identity (`--as bot` vs `--as user`)**:
 
@@ -163,135 +172,27 @@ Skipping step 1 risks calling wrong subcommand names or missing required flags �
 
 ## Sending Messages
 
-## Commitment Core task projection (opt-in)
-
-Task cards require a dedicated `FEISHU_TASK_CONTEXT_SECRET` of at least 32
-bytes in `~/zylos/.env`. The projection runtime loads Feishu credentials and
-this signing secret inside the component; Commitment Core receives only the
-narrow publisher Interface. Cards use Card JSON 2.0, stable create UUIDs, Core
-task versions as CardKit update sequences, and signed callback contexts.
-
-The paired release's pre-install/pre-upgrade gate also requires Core's
-`c4.reply.argv-compat`, `c4.assistant-response-stream >= 3`, and
-`c4.outbound-delivery-id >= 1` capabilities, plus
-`external-task-adapter >= 1` for native completion, `task-reminder >= 1`
-for canonical reminder persistence, and `native-task-conservation-inventory >= 1`
-for the release-time read-only cardinality gate. Response-stream v3 serializes admission to
-each runtime turn until its terminal stop, preventing a later message or
-background run from entering the active turn; the outbound-delivery capability
-separately guarantees the stable identity used by proactive cards. An older Core
-must fail the compatibility gate instead of starting this component.
-
-Configure deployment identity explicitly in `~/zylos/.env`; the universal
-component has no built-in Agent name or logical Agent-to-App mapping:
-
-```sh
-ZYLOS_AGENT_ID=agent:your-agent
-ZYLOS_AGENT_LABEL="Your Agent（AI）"
-ZYLOS_AGENT_LABELS='{"agent:another-agent":"Another Agent（AI）"}'
-FEISHU_TASK_V2_AGENT_APP_IDS='{"agent:another-agent":"cli_other_app"}'
-```
-
-`ZYLOS_AGENT_ID` maps the current deployment's logical Agent to
-`FEISHU_APP_ID`. When `FEISHU_TASK_V2_AGENT_APP_IDS` is absent, the runtime
-derives exactly that one mapping. An explicit mapping remains mandatory for
-additional Agent identities and must map the current Agent back to the current
-App exactly. `ZYLOS_AGENT_LABELS` controls colleague-facing card names.
-Unknown logical Agents fail closed in Task v2 projection; missing labels fall
-back to a readable generic AI-employee label.
-
-The paired Core/Feishu release requires Node.js 20.20.0 or newer. Before the
-canary, grant `task:task:read`, `task:task:write`, and task-comment read/write
-permissions, then subscribe to `task.task.update_user_access_v2`,
-`task.task.comment.updated_v1`, and `card.action.trigger`. Task v2 status sync
-requires `COMMITMENT_FEISHU_TASK_V2_ENABLED=1`; comment sync additionally
-requires `FEISHU_TASK_COMMENTS_ENABLED=1`.
-
-When Task v2 status sync is enabled, the common WebSocket/Webhook startup gate
-first opens and closes `task-v2-status-inbox/status-inbox.db`. This preflight
-loads the native SQLite binding and runs schema, legacy migration,
-dual-writer-evidence, and filesystem permission checks before any server-side
-subscription or event transport can start. It then creates the Task v2
-subscription relation with the configured App identity and fails closed if
-either phase fails. One successful relation is reused within the process
-instead of issuing duplicate subscription calls. App identity receives
-real-time changes only for Tasks for which that App is responsible; personally
-followed user Tasks are outside the managed real-time SLA. The legacy
-`task.task.updated_v1` handler remains registered only for the migration window.
-The installed Commitment Core must provide
-`scripts/external-task-adapter.js#mapExternalTaskEvent`; Feishu delegates
-native completion semantics to that mapper and rejects any result other than
-the expected `SubmitForReview` command for the same Task, actor, and version.
-Reminder-aware intake sends `reminderMinutesBeforeDue` only with a canonical
-`dueAt`; `60` means one hour before the deadline. Feishu Task create/patch does
-not carry reminders, so the Task v2 Adapter uses the separate add/remove
-reminder operations and returns success only after an authoritative Task get
-reads back the exact offset.
-
-For a completion canary, record its exact Task GUID and Task v2 event ID, then
-run the live read-only gate after the status worker acknowledges the event:
-
-```sh
-npm run task-status:gate -- --input /absolute/path/completion-gate.json
-```
-
-The input names `coreDbPath`, `statusInboxDbPath`, `appId`, and a non-empty
-`cases` array of `{ "taskGuid": "...", "eventId": "..." }`. A pass proves the
-same remote Task is completed, the exact durable status settlement returned
-`submitted_for_review`, the command receipt at the exact idempotency key
-returned by the production Core mapper exists, and the linked Core Task has
-exactly one review submission and zero acceptance events. This gate does not
-accept a Task on the reviewer's behalf.
-
-For the first SQLite inbox rollout, keep the Task v2 projection worker stopped
-and start exactly one Feishu process with Task v2 enabled. Let that process
-finish the preflight migration before starting the projection worker. To roll
-back to an older artifact, first disable
-`COMMITMENT_FEISHU_TASK_V2_ENABLED` and stop the reverse-status/projection
-worker. That rollback suspends the managed native-status SLA; never leave
-reverse-status enabled while an older artifact can write the legacy inbox.
-
-Do not start projection implicitly. An operator must first register one
-history policy in Commitment Core (`from_now` for a new business canary;
-`from_beginning` only after reviewing all existing tasks), then run one bounded
-cycle:
-
-```sh
-node ~/zylos/.claude/skills/commitment-core/scripts/feishu-projection-worker.js \
-  register --bootstrap-policy from_now
-
-node ~/zylos/.claude/skills/commitment-core/scripts/feishu-projection-worker.js \
-  run \
-  --runtime-module ~/zylos/.claude/skills/feishu/src/lib/feishu-projection-runtime.js \
-  --once
-```
-
-After the canary card and callback are accepted, start the packaged supervisor
-explicitly and persist it:
-
-```sh
-pm2 start \
-  ~/zylos/.claude/skills/feishu/ecosystem.task-projection.config.cjs
-pm2 save
-```
-
-The ordinary `zylos-feishu` service and the task projection process are
-separate. Stopping the projection does not stop ordinary Feishu messaging or
-change Commitment Core task state.
+For a proactive send (not a reply), use `<chat_id>|type:p2p` for a private chat
+and `<chat_id>|type:group` for a group. The type tells a multi-session Core which
+conversation the message belongs to. The message is still sent as a plain
+message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
+still works (see [Session Groups](#session-groups-multi-session-core)).
+To reply, use the `reply via` path exactly as given.
+Send attachments per the comm-bridge rules.
 
 ```bash
 # Via C4 bridge (standard path — always use stdin form)
-cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>"
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>|type:p2p"
 Hello!
 EOF
 
-# Send image
-cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>"
+# Send image to a group
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>|type:group"
 [MEDIA:image]/path/to/image.png
 EOF
 
 # Send file
-cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>"
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>|type:p2p"
 [MEDIA:file]/path/to/file.pdf
 EOF
 ```
@@ -331,9 +232,8 @@ Manage bot configuration via `admin.js`:
 ADM="node ~/zylos/.claude/skills/feishu/src/admin.js"
 
 # General
-$ADM show                                    # Show full config
-$ADM show-owner                              # Show current owner or local binding command
-$ADM set-owner <open_id> [--force]             # Bind or explicitly replace the owner
+$ADM show                                    # Show full config (encrypt_key / verification_token masked)
+$ADM show-owner                              # Show current owner
 $ADM help                                    # Show all commands
 
 # DM Access Control
@@ -363,9 +263,8 @@ After changes, restart: `pm2 restart zylos-feishu`
 
 ## Downloading Media by Resource Key
 
-In smart group mode, authorized images and files sent without @mention use the
-normal media path. For resource keys surfaced only in historical context, use
-`download.js` to fetch them on demand:
+In smart group mode, images and files sent without @mention are logged with
+metadata only (image_key/file_key). Use `download.js` to fetch them on demand:
 
 ```bash
 # Download image
@@ -394,7 +293,7 @@ Output: local file path on success, error message on failure.
 
 ### 1. Credentials
 
-Add to `~/zylos/.env`:
+On the host, set these variables in `ZYLOS_DIR/.env` (default `~/zylos/.env`). For sandbox operation, the owner must approve both names in `sandbox.env` so Core can project them into the service environment.
 
 ```bash
 FEISHU_APP_ID=your_app_id
@@ -461,8 +360,7 @@ If your domain is behind Cloudflare proxy with Flexible SSL mode, Caddy's automa
 
 ## Owner
 
-The owner (primary partner) must be bound by a trusted operator from the component host's local shell. An inbound DM never claims or changes owner identity. After install or upgrade, verify the intended operator's Feishu `open_id` from a trusted account directory, then run `node ~/zylos/components/feishu/src/admin.js set-owner <open_id>`. The command refuses to replace an already bound owner unless you pass `--force`. If the service is already running, restart it to load the new config. `show-owner` reports whether binding is complete.
-
+First user to send a private message becomes the owner (primary partner).
 Owner always bypasses all access checks (DM and group) regardless of policy settings.
 
 Owner info stored in config.json:
@@ -470,7 +368,7 @@ Owner info stored in config.json:
 {
   "owner": {
     "bound": true,
-    "user_id": "",
+    "user_id": "xxx",
     "open_id": "ou_xxx",
     "name": "Howard"
   }
@@ -503,17 +401,14 @@ DM and group access are controlled by **independent** top-level policies:
 2. `groupPolicy` = `open`? → respond to @mentions from any group
 3. `groupPolicy` = `allowlist`? → only configured groups; unlisted groups → only owner passes, others dropped silently
 4. Per-group `allowFrom` set? → only listed senders pass (owner always bypasses)
-5. Smart group (mode: `smart`)? → receive ordinary chat without @mention; task protocols remain mention-gated
-6. Not smart? → only exact bot @mentions are processed; other messages are ignored before content parsing
+5. Smart group (mode: `smart`)? → receive all messages, no @mention needed
+6. Not smart? → only @mentions are processed, other messages are logged only
 
 **Key points:**
-- Owner bypasses group allowlists and sender filters, but not `groupPolicy: "disabled"`
+- Owner always bypasses all access checks
 - `dmPolicy` and `groupPolicy` are fully independent — changing one never affects the other
 - Group access is controlled by `groupPolicy` + `groups` config + per-group `allowFrom`
 - No user-level whitelist for groups; use per-group `allowFrom` if you need to restrict specific senders
-- Smart mode is opt-in compatibility behavior. A no-mention smart message is not mapped into the structured Commitment Core task protocol.
-- An explicitly configured group owns its `allowFrom` sender policy, including for external members. The global `memberAccessPolicy` still protects direct messages and unconfigured groups admitted by `groupPolicy: "open"`; WorkIntake remains exact-mention gated and requires its dedicated capability configuration.
-- Passive Smart-group authorization failures and terminal runtime `[SKIP]` decisions produce no typing indicator, card, or permission reply. A visible denial is reserved for an explicit bot @mention.
 
 ### Groups Config Format
 
@@ -546,13 +441,7 @@ Groups are stored in a map keyed by `chat_id`:
 
 ### Markdown Card
 
-Assistant text is rendered consistently as an interactive response card,
-including plain text, Markdown, streamed replies, and proactive C4 delivery:
-
-Passive Smart-group evaluation does not open a placeholder card. A card is sent
-only when the runtime returns substantive user-facing content; a terminal
-standalone `[SKIP]` marker (with or without a preceding runtime explanation) is
-treated as a compatibility control response and is not delivered.
+Outgoing messages can be rendered as interactive cards with proper markdown formatting (code blocks, tables, headers, etc.):
 
 ```json
 {
@@ -562,27 +451,87 @@ treated as a compatibility control response and is not delivered.
 }
 ```
 
-On by default. Ordinary conversations open one placeholder card and update that
-same card; proactive delivery sends the same completed-card format directly.
-Core supplies `C4_ASSISTANT_REQUEST_ID` or a persisted `C4_DELIVERY_ID`, from
-which this component derives a stable Feishu UUID. An ambiguous network outcome
-is never followed by a second text message: the pending intent is persisted and
-retried with the same UUID. Plain text is used only after Feishu explicitly
-rejects card creation, also with a stable UUID. Without a stable C4 delivery
-identity, proactive card delivery degrades safely to the legacy plain path.
+On by default. Note mobile display limitation: cards cannot be long-pressed to copy on mobile. Can be disabled via `node admin.js set-markdown-card off`. When enabled (cards cannot be long-pressed to copy on mobile). When enabled, messages containing markdown are auto-detected and sent as cards; plain text messages are sent normally. Falls back to plain text if card sending fails.
 
-Running progress and public work summaries disappear at terminal state. The
-local stream record is then compacted to a tombstone containing hashes and
-delivery metadata, not the full answer or process summary. Mobile Feishu cards
-cannot always be long-pressed to copy; there is intentionally no custom
-"copyable text" action. Disable cards with
-`node admin.js set-markdown-card off` if native text selection is required.
+## Session Groups (multi-session Core)
+
+With a zylos-core that supports multi-session, each inbound message carries a
+session group, so every DM, group and group topic gets its own conversation
+thread. Replies still go through the same `reply via` path; nothing changes on
+the sending side (`scripts/send.js` and the endpoint format are unchanged).
+WebSocket and webhook mode use the same rules.
+
+| Conversation | Endpoint | Session group | Example |
+|---|---|---|---|
+| Private chat | `<chat_id>\|type:p2p...` | `dm-<chat_id>` | `dm-oc_0123456789abcdef0123456789abcdef` |
+| Group (incl. quote/reply chains) | `<chat_id>\|type:group...` without `thread:` | `group-<chat_id>` | `group-oc_fedcba9876543210fedcba9876543210` |
+| Group topic | `<chat_id>\|type:group...\|thread:<thread_id>` | `group-<chat_id>:topic-<thread_id>` | `group-oc_fedcba9876543210fedcba9876543210:topic-omt_0a1b2c3d4e5f6a7b` |
+
+Core adds the `feishu:` namespace (e.g. `feishu:dm-oc_...`).
+
+- These rules are fixed. Group names are Core's memory keys, so changing them
+  would need a migration together with Core.
+- Every group message with a `thread_id` gets its own topic group, in ordinary
+  groups and topic groups alike. Quote/reply chains without a `thread_id` stay in
+  the group. Threads inside a private chat are not split: one group per DM.
+- Per-message endpoint parts (`msg`, `root`, `parent`) never affect the group.
+- Ids are used verbatim, never truncated or hashed. On a multi-session Core, an
+  endpoint that cannot be mapped (no or unknown `type:`, unexpected characters,
+  name over 95 characters) is not sent to Core; the user is asked to try again
+  later. It never falls back to the overall group. On an older Core no group is
+  derived at all, so such an endpoint is sent exactly as before.
+- The group is passed only if the installed Core lists `--session-group` in
+  `c4-receive-options.json` (re-read on every message, so no restart is needed
+  after a Core upgrade). Older Cores receive exactly the same arguments as before.
+- If Core rejects a message, Core's raw text goes only to the component log. The
+  user gets "Sorry, I couldn't take this message right now. Please try again
+  later." when Core says nothing was stored, and "Sorry, this message may not
+  have reached me. If you don't get a reply in a few minutes, please send it
+  again." when Core cannot say or the outcome is unknown. In a private chat the
+  notice is a plain message (not a quoted reply), so it shows in the chat view.
+  If Core reports the message as already stored, nothing is sent and the typing
+  indicator is cleared. A rejected message is never resent without its group.
+  c4-receive is killed after 35s; a timeout counts as an unknown outcome (the
+  "may not have reached me" notice, never resent). It is retried (once, after
+  2s) only when the process could not be started at all. Smart-mode messages
+  without an @mention are handled the same way.
+- The group context cursor moves only after Core confirms the message (accepted,
+  or rejected after storing it). If Core answers with either notice above, or
+  the service stops before Core answers, the cursor stays put and the next
+  handled message in that group still includes the one that did not get through
+  as context.
+
+Look up the session group for an endpoint:
+
+```bash
+node ~/zylos/.claude/skills/feishu/scripts/session-group.js "<endpoint>"
+# prints e.g. group-oc_xxx:topic-omt_yyy (without "feishu:"), exit 0
+```
+
+An endpoint with `|type:` (the `reply via` value, or `<chat_id>|type:p2p` /
+`<chat_id>|type:group` for proactive sends) is mapped directly. A bare
+`<chat_id>` is resolved to `dm-<chat_id>` or `group-<chat_id>` (never a topic):
+
+- First from a local cache, `~/zylos/components/feishu/chat-type-cache.json`
+  (chat id -> `p2p`/`group`). The service records every inbound message's chat
+  type there, and the script records each successful lookup. A missing or
+  corrupt file counts as empty.
+- On a cache miss, from Feishu `im.chat.get` (`chat_mode`: `p2p` -> DM,
+  `group`/`topic` -> group), with a 4s timeout so it fails cleanly before Core's
+  6.5s limit for this query.
+- If the lookup fails (API error, timeout, unknown `chat_mode`), it prints an
+  error to stderr and exits 1 with empty stdout; nothing is guessed. Wrong
+  argument count or an unmappable endpoint also exits 1 with empty stdout.
 
 ## Group Context
 
 When responding to @mentions in groups, the bot includes recent message context
 so Claude understands the conversation. Context is retrieved from logged messages
-since the last response.
+since the last group message the agent received (the group cursor in
+`group-cursors.json`), capped at `context_messages`. The cursor only moves after
+Core confirms delivery, so a message that was not delivered (try-later or
+may-not-have-reached-me notice, or a restart before Core answered) is still
+included as context with the next handled message in that group.
 
 Configuration in `config.json`:
 ```json
@@ -595,6 +544,10 @@ Configuration in `config.json`:
 
 Message logs are stored in `~/zylos/components/feishu/logs/<chat_id>.log`.
 
+### Group @mentions ignored (bot identity unknown)
+
+Group @mention detection needs the bot's own `open_id`. It is fetched once at startup (`getBotInfo`) and cached in `config.json` as `bot.open_id` + `bot.app_id`; later starts use the cache immediately (ignored if `bot.app_id` differs from `FEISHU_APP_ID`). If the startup fetch fails and there is no usable cache, the first received message triggers exactly one more fetch; there are no further retries. While the identity is unknown, `[feishu] ERROR bot identity unknown ...` is logged every 10 minutes (`pm2 logs zylos-feishu`); in webhook mode `curl -s localhost:3458/health` also shows `botIdentity.status: "unknown"` (otherwise `cached` / `fetched`). Fix the network or credentials, then `pm2 restart zylos-feishu`.
+
 ## Service Management
 
 ```bash
@@ -602,12 +555,3 @@ pm2 status zylos-feishu
 pm2 logs zylos-feishu
 pm2 restart zylos-feishu
 ```
-
-## Session group proactive-send note
-
-For a proactive send (not a reply), use `<chat_id>|type:p2p` for a private chat
-and `<chat_id>|type:group` for a group. The type tells a multi-session Core which
-conversation the message belongs to. The message is still sent as a plain
-message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
-still works (see [Session Groups](#session-groups-multi-session-core)).
-To reply, use the `reply via` path exactly as given.

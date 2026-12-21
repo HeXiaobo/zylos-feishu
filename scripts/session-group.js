@@ -9,9 +9,7 @@
  * Wrong arguments, an endpoint that cannot be mapped, or a failed lookup:
  * message on stderr, nothing on stdout, exit 1 (never guessed).
  */
-import dotenv from 'dotenv';
-import path from 'path';
-dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
+import '../src/lib/load-env.js';
 
 import { resolveSessionGroup } from '../src/lib/session-group.js';
 

@@ -14,8 +14,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import dotenv from 'dotenv';
-dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
+import '../src/lib/load-env.js';
 
 import { downloadImage, downloadFile } from '../src/lib/message.js';
 import { DATA_DIR } from '../src/lib/config.js';

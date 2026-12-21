@@ -12,61 +12,33 @@
  *   1 - Error
  */
 
-import dotenv from 'dotenv';
+import '../src/lib/load-env.js';
 import fs from 'fs';
 import path from 'path';
-dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
 
-import {
-  getConfig,
-  getResponseStreamMainTimeoutMs,
-  getStreamProcessDisplay,
-  DATA_DIR,
-  getCredentials,
-} from '../src/lib/config.js';
+import { getConfig, DATA_DIR } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
-import { sendCard } from '../src/lib/card-send.js';
+import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-mention.js';
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
-import { shouldUseCard } from '../src/lib/card-decision.js';
-import { createReplyReceipts } from '../src/lib/reply-receipts.js';
-import { sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
-import { convertAtMentionsForCard } from '../src/lib/at-mention.js';
-import { sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage } from '../src/lib/message.js';
-import { initMention, buildMentionContent, buildMentionMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
-import { getClient } from '../src/lib/client.js';
-import { createConversationResponseStream } from '../src/lib/conversation-response-stream.js';
-import {
-  completedCardFailureAction,
-  requestIdForC4Delivery,
-} from '../src/lib/c4-delivery-policy.js';
-import {
-  parseTaskCommentReplyEndpoint,
-} from '../src/lib/task-comment-production.js';
-import { createTaskCommentReplyProduction } from '../src/lib/task-comment-reply-production.js';
-import { isTaskCommentsEnabled } from '../src/lib/task-comment-runtime-policy.js';
-import { isSilentResponse } from '../src/lib/silent-response.js';
-import {
-  openTypingDoneMarkerStore,
-  settlementMessageIdFromEndpoint,
-} from '../src/lib/typing-done-marker.js';
+import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
+import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
+import { initMention, buildMentionContent, buildMentionMarkdown, buildMentionPostMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
+
+// Same log redaction as the service (src/lib/redact.js).
+installConsoleRedaction();
 
 const TYPING_DIR = path.join(DATA_DIR, 'typing');
-const typingDoneMarkers = openTypingDoneMarkerStore({ directory: TYPING_DIR });
 
 const MAX_LENGTH = 2000;  // Feishu message max length
 
-// Parse arguments
-const args = process.argv.slice(2);
-if (args.length < 2) {
-  console.error('Usage: send.js <endpoint_id> <message>');
-  console.error('       send.js <endpoint_id> "[MEDIA:image]/path/to/image.png"');
-  console.error('       send.js <endpoint_id> "[MEDIA:file]/path/to/file.pdf"');
+let outbound;
+try {
+  outbound = readOutbound(process.argv.slice(2), () => fs.readFileSync(0, 'utf8'));
+} catch (error) {
+  console.error(`Error: ${error instanceof SyntaxError ? 'Invalid delivery packet JSON' : error.message}`);
   process.exit(1);
 }
-
-const rawEndpoint = args[0];
-const message = args.slice(1).join(' ');
-const taskCommentReplyEndpoint = parseTaskCommentReplyEndpoint(rawEndpoint);
+const { endpoint: rawEndpoint, text: message, attachments } = outbound;
 
 /**
  * Parse structured endpoint string.
@@ -93,26 +65,35 @@ function parseEndpoint(endpoint) {
 const parsedEndpoint = parseEndpoint(rawEndpoint);
 const endpointId = parsedEndpoint.chatId;
 
-if (isSilentResponse(message)) {
-  settleAssistantReplyPresence();
+if (!attachments.length && message.trim() === '[SKIP]') {
+  markTypingDone(parsedEndpoint.msg);
   process.exit(0);
 }
 
 // Check if component is enabled
 const config = getConfig();
-installConsoleRedaction();
-registerSecrets(process.env.FEISHU_APP_SECRET);
-const receipts = createReplyReceipts({ enabled: config.c4?.replyReceipts, token: process.env.ZYLOS_REPLY_RECEIPT_TOKEN });
 if (!config.enabled) {
   console.error('Error: feishu is disabled in config');
   process.exit(1);
 }
 
-// Recognize card media before the generic media regex, including empty paths.
-const CARD_MEDIA_PREFIX = '[MEDIA:card]';
-const isCardMessage = message.startsWith(CARD_MEDIA_PREFIX);
-const cardPath = isCardMessage ? message.slice(CARD_MEDIA_PREFIX.length) : '';
-const mediaMatch = isCardMessage ? null : message.match(/^\[MEDIA:(\w+)\](.+)$/);
+// Load the configured fallback map before resolving the target chat's members.
+initMention();
+
+async function buildMentionContext() {
+  const { chatId, type } = parsedEndpoint;
+  if (type === 'p2p' || !chatId) return {};
+  try {
+    const resolved = await resolveMentionMapForChat(chatId);
+    return { map: resolved.map, liveNames: resolved.liveNames, chatId: resolved.chatId };
+  } catch (err) {
+    console.warn(`[feishu] Mention context resolution failed, using fallback map: ${err.message}`);
+    return { chatId };
+  }
+}
+
+// Parse media prefix
+const mediaMatch = message.match(/^\[MEDIA:(\w+)\](.+)$/);
 
 /**
  * Split long message into chunks (markdown-aware).
@@ -192,6 +173,25 @@ function splitMessage(text, maxLength) {
   return chunks;
 }
 
+/**
+ * Check if text contains markdown formatting worth rendering as a card.
+ * Returns true for code blocks, headers, bold, lists, tables, etc.
+ */
+function hasMarkdownContent(text) {
+  // Code blocks (``` or indented)
+  if (/```/.test(text)) return true;
+  // Headers (# at start of line)
+  if (/^#{1,6}\s/m.test(text)) return true;
+  // Bold (**text**)
+  if (/\*\*[^*]+\*\*/.test(text)) return true;
+  // Bullet or numbered lists (- item or 1. item at start of line)
+  if (/^[\s]*[-*]\s/m.test(text) || /^[\s]*\d+\.\s/m.test(text)) return true;
+  // Tables (| col | col |)
+  if (/\|.+\|/.test(text) && /^[\s]*\|[\s]*[-:]+/m.test(text)) return true;
+  return false;
+}
+
+// Card max content length (Feishu card body limit ~28KB JSON; keep text under 4000 for safety)
 const CARD_MAX_LENGTH = 4000;
 
 // Inside a Feishu topic thread (endpoint has `thread:`), keep replies in the thread.
@@ -210,7 +210,7 @@ async function sendCardChunk(chunk, isFirstChunk) {
   // it is the only one documented for c4-send and the one that works on the
   // text path — so convert here, or every mention in a markdown-bearing message
   // renders as literal text and notifies nobody. See src/lib/at-mention.js.
-  const cardChunk = convertAtMentionsForCard(chunk);
+  const cardChunk = convertAtMentionsForCard(buildMentionMarkdown(chunk, await buildMentionContext()));
   // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
   let result;
@@ -232,11 +232,9 @@ async function sendCardChunk(chunk, isFirstChunk) {
   return result;
 }
 
-
 /**
  * Send text message with auto-chunking.
- * When useMarkdownCard is enabled, all ordinary assistant text uses the same
- * completed response card as the direct streaming conversation path.
+ * When useMarkdownCard is enabled and text contains markdown, sends as interactive card.
  * Routing logic (unified for DM and group):
  *   - Topic/reply (root exists): ALL chunks reply to parent||root (stay in thread)
  *   - Group @mention (no root): first chunk replies to msg, rest use sendToGroup
@@ -245,59 +243,32 @@ async function sendCardChunk(chunk, isFirstChunk) {
  * Reply failures fall back to sendMessage (DM) or sendToGroup (group).
  */
 async function sendText(endpoint, text) {
-  const useCard = shouldUseCard(config.message, text);
-  const { chatId, type } = parsedEndpoint;
+  const useCard = config.message?.useMarkdownCard && hasMarkdownContent(text);
+  const maxLen = useCard ? CARD_MAX_LENGTH : MAX_LENGTH;
+  const chunks = splitMessage(text, maxLen);
+  const { chatId, root, parent, msg, type } = parsedEndpoint;
   const isDM = type === 'p2p';
-
-  if (useCard) {
-    const requestId = requestIdForC4Delivery(process.env);
-    if (!requestId) {
-      console.warn('[feishu] Unified card skipped: Core did not provide a stable C4 delivery identity');
-      const cardChunks = splitMessage(text, CARD_MAX_LENGTH);
-      for (let i = 0; i < cardChunks.length; i++) {
-        let result = await sendCardChunk(cardChunks[i], i === 0);
-        if (!result.success) {
-          const plainChunks = splitMessage(cardChunks[i], MAX_LENGTH);
-          for (let j = 0; j < plainChunks.length; j++) {
-            result = await sendPlainTextChunk(endpoint, plainChunks[j], i === 0 && j === 0);
-            if (!result.success) throw new Error(result.message);
-            receipts.collect(result);
-          }
-        } else receipts.collect(result);
-      }
-      return;
-    } else {
-      const replyToMessageId = chooseReplyTarget(parsedEndpoint, { isFirstChunk: true, quoteDirectMessage: true }) || null;
-      const cardText = convertAtMentionsForCard(buildMentionMarkdown(text, await buildMentionContext()));
-      try {
-        const responseStream = createConversationResponseStream({
-          client: getClient(),
-          processDisplay: getStreamProcessDisplay(config),
-          mainTimeoutMs: getResponseStreamMainTimeoutMs(config),
-          preferPlainPlaceholder: config.message?.useMarkdownCard === false,
-        });
-        await responseStream.sendCompleted({
-          requestId,
-          target: {
-            chatId,
-            chatType: isDM ? 'p2p' : 'group',
-            replyToMessageId,
-          },
-          output: cardText,
-        });
-        return;
-      } catch (error) {
-        if (completedCardFailureAction(error) !== 'fallback_text') throw error;
-        console.log('[feishu] Completed card send failed, falling back to text:', error.message);
-      }
-    }
-  }
-
-  const chunks = splitMessage(text, MAX_LENGTH);
+  const isGroup = type === 'group';
 
   for (let i = 0; i < chunks.length; i++) {
+    let result;
     const isFirstChunk = i === 0;
-    const result = await sendPlainTextChunk(endpoint, chunks[i], isFirstChunk);
+
+    if (useCard) {
+      result = await sendCardChunk(chunks[i], isFirstChunk);
+      // Fall back to plain text if card sending fails
+      if (!result.success) {
+        console.log('[feishu] Card send failed, falling back to text:', result.message);
+        // Re-split: card chunks (up to 4000) may exceed plain text limit (2000)
+        const subChunks = splitMessage(chunks[i], MAX_LENGTH);
+        for (let j = 0; j < subChunks.length; j++) {
+          result = await sendPlainTextChunk(endpoint, subChunks[j], isFirstChunk && j === 0);
+          if (!result.success) break;
+        }
+      }
+    } else {
+      result = await sendPlainTextChunk(endpoint, chunks[i], isFirstChunk);
+    }
 
     if (!result.success) {
       throw new Error(result.message);
@@ -313,46 +284,21 @@ async function sendText(endpoint, text) {
   }
 }
 
-// Initialize mention system (loads cache + override_map, starts periodic sync)
-initMention();
-
-/**
- * Build the mention resolution context for THIS outgoing message (issue #81).
- *
- * open_id is context-scoped: for group sends we resolve names against the
- * target chat's live member list (real-time fetch, short TTL cache) instead
- * of trusting the global override_map. DMs keep the legacy map — there is no
- * group member context to resolve against.
- */
-async function buildMentionContext() {
-  const { chatId, type } = parsedEndpoint;
-  if (type === 'p2p' || !chatId) return {};
-  try {
-    const resolved = await resolveMentionMapForChat(chatId);
-    return { map: resolved.map, liveNames: resolved.liveNames, chatId: resolved.chatId };
-  } catch (err) {
-    console.warn('[feishu] Mention context resolution failed, using fallback map:', err.message);
-    return { chatId };
-  }
-}
-
 /**
  * Send a single chunk as plain text with routing logic.
  */
 async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
   const { chatId, type } = parsedEndpoint;
   const isDM = type === 'p2p';
-  // Quote the triggering DM message inline; never inherit its old thread.
+  const mentionContext = await buildMentionContext();
+  const mention = buildMentionContent(chunk, mentionContext);
+  // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
-  // Resolve configured @names before choosing the transport. Plain text stays
-  // `text`; resolved mentions use Feishu's rich-text `post` representation.
-  // Group sends resolve against the target chat's live member list (issue #81).
-  const { msgType, content } = buildMentionContent(chunk, await buildMentionContext());
   let result;
 
   if (replyTarget) {
     try {
-      result = await replyToMessage(replyTarget, content, msgType, threadOpts());
+      result = await replyToMessage(replyTarget, mention.content, mention.msgType, threadOpts());
     } catch (err) {
       console.log('[feishu] Reply threw, falling back:', err.message);
       result = { success: false };
@@ -360,16 +306,15 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
     if (!result.success) {
       console.log('[feishu] Reply failed, falling back:', result.message);
       result = isDM
-        ? await sendMessage(chatId, content, 'chat_id', msgType)
-        : await sendToGroup(endpoint, content, msgType);
+        ? await sendMessage(chatId, chunk, 'chat_id', 'text')
+        : await sendToGroup(endpoint, mention.content, mention.msgType);
     }
   } else if (isDM) {
-    result = await sendMessage(chatId, content, 'chat_id', msgType);
+    result = await sendMessage(chatId, mention.content, 'chat_id', mention.msgType);
   } else {
-    result = await sendToGroup(endpoint, content, msgType);
+    result = await sendToGroup(endpoint, mention.content, mention.msgType);
   }
 
-  receipts.collect(result);
   return result;
 }
 
@@ -391,11 +336,11 @@ async function sendMedia(type, filePath) {
     if (replyTarget) {
       try {
         const result = await replyToMessage(replyTarget, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
-        if (result.success) { receipts.collect(result); return; }
+        if (result.success) return;
         console.log('[feishu] Image reply failed, falling back to sendImage:', result.message);
         if (parent && root && parent !== root) {
           const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
-          if (rootReply.success) { receipts.collect(rootReply); return; }
+          if (rootReply.success) return;
           console.log('[feishu] Image root reply fallback failed, falling back to sendImage:', rootReply.message);
         }
       } catch (err) {
@@ -403,7 +348,7 @@ async function sendMedia(type, filePath) {
         if (parent && root && parent !== root) {
           try {
             const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
-            if (rootReply.success) { receipts.collect(rootReply); return; }
+            if (rootReply.success) return;
           } catch {}
         }
       }
@@ -412,7 +357,6 @@ async function sendMedia(type, filePath) {
     if (!sendResult.success) {
       throw new Error(`Failed to send image: ${sendResult.message}`);
     }
-    receipts.collect(sendResult);
   } else if (type === 'file') {
     const uploadResult = await uploadFile(trimmedPath);
     if (!uploadResult.success) {
@@ -421,11 +365,11 @@ async function sendMedia(type, filePath) {
     if (replyTarget) {
       try {
         const result = await replyToMessage(replyTarget, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
-        if (result.success) { receipts.collect(result); return; }
+        if (result.success) return;
         console.log('[feishu] File reply failed, falling back to sendFile:', result.message);
         if (parent && root && parent !== root) {
           const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
-          if (rootReply.success) { receipts.collect(rootReply); return; }
+          if (rootReply.success) return;
           console.log('[feishu] File root reply fallback failed, falling back to sendFile:', rootReply.message);
         }
       } catch (err) {
@@ -433,7 +377,7 @@ async function sendMedia(type, filePath) {
         if (parent && root && parent !== root) {
           try {
             const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
-            if (rootReply.success) { receipts.collect(rootReply); return; }
+            if (rootReply.success) return;
           } catch {}
         }
       }
@@ -442,9 +386,78 @@ async function sendMedia(type, filePath) {
     if (!sendResult.success) {
       throw new Error(`Failed to send file: ${sendResult.message}`);
     }
-    receipts.collect(sendResult);
   } else {
     throw new Error(`Unsupported media type: ${type}`);
+  }
+}
+
+async function sendAttachmentMessage(content, type, isFirstChunk) {
+  const { chatId, root } = parsedEndpoint;
+  const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
+  let result;
+  if (replyTarget) {
+    result = await replyToMessage(replyTarget, content, type, threadOpts());
+    if (result.success) return;
+    if (root && root !== replyTarget) {
+      result = await replyToMessage(root, content, type, threadOpts());
+      if (result.success) return;
+    }
+  }
+  result = await sendMessage(chatId, content, 'chat_id', type);
+  if (!result.success) throw new Error(result.message);
+}
+
+async function sendAttachments(files) {
+  const images = [];
+  const fileMessages = [];
+  for (const attachment of files) {
+    if (attachment.kind === 'image') {
+      const result = await uploadImage(attachment.path, 'message', attachment);
+      if (!result.success) throw new Error(result.message);
+      images.push({ tag: 'img', image_key: result.imageKey });
+    } else {
+      const result = await uploadFile(attachment.path, undefined, attachment);
+      if (!result.success) throw new Error(result.message);
+      fileMessages.push({ file_key: result.fileKey });
+    }
+  }
+
+  const useCard = config.message?.useMarkdownCard && hasMarkdownContent(message);
+  const chunks = message.trim() ? splitMessage(message, MAX_LENGTH) : [];
+  const mentionContext = chunks.length ? await buildMentionContext() : {};
+  let sent = 0;
+  for (const [index, chunk] of chunks.entries()) {
+    const plainMention = buildMentionContent(chunk, mentionContext);
+    const plainContent = plainMention.msgType === 'post'
+      ? JSON.parse(plainMention.content).zh_cn.content[0]
+      : plainMention.content;
+    if (images.length && index === chunks.length - 1) {
+      const body = useCard
+        ? [{ tag: 'md', text: buildMentionPostMarkdown(chunk, mentionContext) }]
+        : plainMention.msgType === 'post'
+          ? plainContent
+          : buildPostTextParagraph(plainContent);
+      const content = [body, ...images.map(image => [image])];
+      await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
+    } else if (useCard) {
+      const isFirstChunk = sent++ === 0;
+      const card = buildMarkdownCard(convertAtMentionsForCard(buildMentionMarkdown(chunk, mentionContext)));
+      try {
+        await sendAttachmentMessage(card, 'interactive', isFirstChunk);
+      } catch (error) {
+        console.log('[feishu] Card send failed, falling back to text:', error.message);
+        await sendAttachmentMessage(plainMention.content, plainMention.msgType, isFirstChunk);
+      }
+    } else {
+      await sendAttachmentMessage(plainMention.content, plainMention.msgType, sent++ === 0);
+    }
+  }
+  if (!chunks.length && images.length) {
+    const content = images.map(image => [image]);
+    await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
+  }
+  for (const file of fileMessages) {
+    await sendAttachmentMessage(file, 'file', sent++ === 0);
   }
 }
 
@@ -453,25 +466,22 @@ async function sendMedia(type, filePath) {
  * The marker file name is the original trigger message ID.
  */
 function markTypingDone(msgId) {
-  const messageId = settlementMessageIdFromEndpoint(rawEndpoint);
-  if (!messageId) return false;
-  if (msgId !== messageId) {
-    throw new Error('terminal delivery route has no exact source message identity');
+  if (!msgId) return;
+  try {
+    const safeMsgId = String(msgId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    fs.mkdirSync(TYPING_DIR, { recursive: true });
+    const donePath = path.resolve(TYPING_DIR, `${safeMsgId}.done`);
+    if (!donePath.startsWith(path.resolve(TYPING_DIR) + path.sep)) return;
+    fs.writeFileSync(donePath, String(Date.now()));
+  } catch {
+    // Non-critical
   }
-  typingDoneMarkers.mark(messageId);
-  return true;
-}
-
-function settleAssistantReplyPresence() {
-  if (taskCommentReplyEndpoint) return false;
-  markTypingDone(parsedEndpoint.msg);
-  return true;
 }
 
 /**
  * Notify index.js to record the bot's outgoing message into in-memory history.
  */
-async function recordOutgoing(text) {
+async function recordOutgoing(text, names = []) {
   let internalSecret = process.env.FEISHU_INTERNAL_SECRET;
   if (!internalSecret) {
     // Fallback: read token from file (written by index.js at startup)
@@ -485,7 +495,10 @@ async function recordOutgoing(text) {
     return;
   }
   const port = config.webhook_port || 3458;
-  const safeText = String(text || '').slice(0, 4000);
+  const mediaText = names.length ? names.map(name => `[sent attachment: ${name}]`).join('\n') : '';
+  const safeText = mediaText
+    ? [text.slice(0, Math.max(0, 3999 - mediaText.length)), mediaText].filter(Boolean).join('\n').slice(0, 4000)
+    : String(text || '').slice(0, 4000);
   const body = JSON.stringify({
     chatId: parsedEndpoint.chatId,
     threadId: parsedEndpoint.thread || null,
@@ -511,93 +524,19 @@ async function recordOutgoing(text) {
 
 async function send() {
   try {
-    if (taskCommentReplyEndpoint) {
-      if (!isTaskCommentsEnabled(process.env)) {
-        throw new Error('Task comment replies are disabled');
-      }
-      if (mediaMatch || isCardMessage) throw new Error('Task comment replies currently support text only');
-      const [
-        { getClient },
-        { openTaskCommentStore },
-        { loadTaskCommentReplyCoreDependencies },
-      ] = await Promise.all([
-        import('../src/lib/client.js'),
-        import('../src/lib/task-comment-store.js'),
-        import('../src/lib/task-comment-core-dependencies.js'),
-      ]);
-      const appId = getCredentials().app_id;
-      if (!appId) throw new Error('FEISHU_APP_ID is required for Task comment replies');
-      const scopedTaskCommentReplyEndpoint = parseTaskCommentReplyEndpoint(rawEndpoint, { appId });
-      const { openCore, createCoordinator } = await loadTaskCommentReplyCoreDependencies({
-        env: process.env,
-      });
-      const core = openCore();
-      let store;
-      try {
-        store = openTaskCommentStore({ dbPath: path.join(DATA_DIR, 'task-comments.db') });
-        const outbound = createTaskCommentReplyProduction({
-          appId,
-          core,
-          store,
-          client: getClient(),
-          createCoordinator,
-        });
-        await outbound.reply({
-          ...scopedTaskCommentReplyEndpoint,
-          content: message,
-        });
-      } finally {
-        try {
-          store?.close();
-        } finally {
-          core.close();
-        }
-      }
+    if (attachments.length) {
+      await withOpenAttachments(attachments, sendAttachments);
+      await recordOutgoing(message, attachments.map(({ name }) => name));
+    } else if (mediaMatch) {
+      const [, mediaType, mediaPath] = mediaMatch;
+      await sendMedia(mediaType, mediaPath);
+      await recordOutgoing(mediaType === 'image' ? '[sent image]' : '[sent file]');
     } else {
-      const assistantRequestId = process.env.C4_ASSISTANT_REQUEST_ID || null;
-      let streamed = false;
-      if (assistantRequestId && !mediaMatch && !isCardMessage) {
-        try {
-          const responseStream = createConversationResponseStream({
-            client: getClient(),
-            processDisplay: getStreamProcessDisplay(config),
-            mainTimeoutMs: getResponseStreamMainTimeoutMs(config),
-            preferPlainPlaceholder: config.message?.useMarkdownCard === false,
-          });
-          const result = await responseStream.completeWithFullAnswer({
-            requestId: assistantRequestId,
-            output: message,
-          });
-          streamed = result.handled === true;
-        } catch (error) {
-          // The durable stream owns this assistant request. The two-card
-          // terminal delivers the answer as new message(s) keyed by a stable
-          // per-part Feishu uuid, so retries of this same request are
-          // deduplicated by Feishu; re-throwing keeps that single path.
-          throw error;
-        }
-      }
-
-      if (streamed) {
-        await recordOutgoing(message);
-      } else if (isCardMessage) {
-        const result = await sendCard({ ...parsedEndpoint, cardPath }, { replyToMessage, sendMessage });
-        console.log(`[feishu] card sent message_id=${result.messageId || 'unknown'} via=${result.via}`);
-        receipts.collect(result);
-        await recordOutgoing(`[sent card] ${result.summary}`);
-      } else if (mediaMatch) {
-        const [, mediaType, mediaPath] = mediaMatch;
-        await sendMedia(mediaType, mediaPath);
-        await recordOutgoing(mediaType === 'image' ? '[sent image]' : '[sent file]');
-      } else {
-        await sendText(endpointId, message);
-        await recordOutgoing(message);
-      }
+      await sendText(endpointId, message);
+      await recordOutgoing(message);
     }
-    // Task comments have no inbound message reaction lifecycle. Ordinary
-    // assistant replies must durably settle their exact trigger message.
-    settleAssistantReplyPresence();
-    receipts.emit();
+    // Mark the trigger message as replied (for typing indicator removal)
+    markTypingDone(parsedEndpoint.msg);
     console.log('Message sent successfully');
     process.exit(0);
   } catch (err) {

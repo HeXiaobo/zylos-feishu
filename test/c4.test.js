@@ -446,7 +446,8 @@ describe('createRejectReply callback', () => {
     }
   });
 
-  test('default smart-mode without @mention delivers the same notice as a mentioned message', async () => {
+  test('smart-mode without @mention behaves exactly like a mentioned message (no special case)', async () => {
+    // index.js builds the same reject callback for both; end to end the user sees the notice.
     writeOptions(SG);
     script(reject('SESSION_GROUP_INVALID', []));
     const log = [];
@@ -463,86 +464,26 @@ describe('createRejectReply callback', () => {
 describe('index.js wiring (source checks)', () => {
   const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
 
-  test('sendToC4 preserves admission priority, session groups and silent-status compatibility', () => {
-    const start = src.indexOf('async function sendToC4(');
-    assert.ok(start >= 0, 'local sendToC4 wrapper exists');
-    const end = src.indexOf('\nfunction ', start + 1);
-    const wrapper = src.slice(start, end > start ? end : undefined);
-    assert.match(wrapper, /priority,/);
-    assert.match(wrapper, /buildC4ReceiveArgs\(\{/);
-    assert.match(wrapper, /c4ReceiveSupportsOption\('--session-group'\)/);
-    assert.match(wrapper, /c4ReceiveSupportsOption\('--silent-status'\)/);
-    assert.match(wrapper, /FEISHU_INTERNAL_SECRET: INTERNAL_SECRET/);
+  test('every inbound call goes through the wrapper that passes FEISHU_INTERNAL_SECRET', () => {
+    assert.match(src, /import \{ sendToC4 as sendToC4Core, createRejectReply \} from '\.\/lib\/c4\.js';/);
+    const wrapper = src.slice(src.indexOf('function sendToC4(source, endpoint, content, onReject, onSuccess = null) {'));
+    assert.ok(wrapper.length < src.length, 'local sendToC4 wrapper exists');
+    const body = wrapper.slice(0, wrapper.indexOf('\n}\n'));
+    assert.match(body, /sendToC4Core\(source, endpoint, content, onReject, onSuccess,/);
+    assert.match(body, /env: \{ \.\.\.process\.env, FEISHU_INTERNAL_SECRET: INTERNAL_SECRET \}/);
+    assert.equal(src.match(/sendToC4Core\(/g).length, 1, 'only the wrapper calls lib/c4.js directly');
+    assert.ok(!/\bexecFile\b/.test(src), 'index.js no longer spawns c4-receive itself');
   });
 
-  test('DM and group reject notices use thread-aware delivery; only confirmed group storage advances the cursor', () => {
-    const dmStart = src.indexOf('const rejectReply = async () => {');
-    const dmEnd = src.indexOf('\n    };', dmStart) + '\n    };'.length;
-    const dm = src.slice(dmStart, dmEnd);
-    assert.match(dm, /sendThreadAwareMessage\(/);
-    assert.doesNotMatch(dm, /markCursorDelivered/);
-
-    const groupStart = src.indexOf('const groupRejectReply = async \(notice\) => {');
-    const groupEnd = src.indexOf('\n    };', groupStart) + '\n    };'.length;
-    const group = src.slice(groupStart, groupEnd);
-    assert.match(group, /sendThreadAwareMessage\(/);
-    assert.match(group, /notice === null[\s\S]*?markCursorDelivered\(\)/);
-  });
-});
-
-describe('opt-in silent smart groups', () => {
-  test('default arguments remain unchanged; enabled and supported adds the flag', () => {
-    const base = { source: 'feishu', endpoint: TOPIC_EP, content: 'hi', supportsSessionGroup: false };
-    const defaults = buildC4ReceiveArgs(base);
-    assert.ok(!defaults.includes('--silent-status'));
-    assert.deepEqual(buildC4ReceiveArgs({ ...base, silentStatus: true, supportsSilentStatus: true }),
-      [...defaults, '--silent-status']);
-    assert.deepEqual(buildC4ReceiveArgs({ ...base, silentStatus: true, supportsSilentStatus: false }), defaults);
-  });
-
-  test('real Core subprocess receives silent flag without losing session grouping', async () => {
-    writeOptions({ ...SG, '--silent-status': { takesValue: false } });
-    script({ exit: 0 });
-    const outcome = await new Promise(resolve => sendToC4('feishu', TOPIC_EP, 'hi', null, null,
-      { silentStatus: true, onDone: resolve }));
-    assert.equal(outcome, 'sent');
-    assert.deepEqual(recorded(), [['--channel', 'feishu', '--endpoint', TOPIC_EP,
-      '--json', '--content', 'hi', '--session-group', TOPIC_GROUP, '--silent-status']]);
-  });
-
-  test('unsupported Core cannot accidentally post a status for a silent message', async () => {
-    writeOptions(SG);
-    let attempts = 0;
-    const notices = [];
-    const outcome = await new Promise(resolve => sendToC4('feishu', TOPIC_EP, 'hi',
-      notice => notices.push(notice), null,
-      { silentStatus: true, execFileImpl: () => { attempts++; }, onDone: resolve }));
-    assert.equal(outcome, 'unsupported_silent_status');
-    assert.equal(attempts, 0);
-    assert.deepEqual(notices, [TRY_LATER]);
-  });
-
-  test('silent rejects clear typing; only confirmed storage advances the cursor', () => {
-    for (const notice of [TRY_LATER, MAYBE_LOST, null]) {
-      const actions = [];
-      const rejectReply = createRejectReply({ silent: true,
-        removeTyping: () => actions.push('typing'), onStored: () => actions.push('cursor'),
-        deliver: () => assert.fail('silent message must not post a notice') });
-      rejectReply(notice);
-      assert.deepEqual(actions, notice === null ? ['typing', 'cursor'] : ['typing']);
+  test('DM and group reject notices go through sendThreadAwareMessage; only the group one advances the cursor when stored', () => {
+    const callbacks = src.match(/createRejectReply\(\{[\s\S]*?\n    \}\);/g);
+    assert.equal(callbacks.length, 2);
+    for (const cb of callbacks) {
+      assert.match(cb, /removeTyping: \(\) => removeTypingIndicator\(messageId\)/);
+      assert.match(cb, /deliver: \(errMsg\) => sendThreadAwareMessage\(chatId, errMsg, \{ chatType, rootId, parentId, messageId, threadId \}\)/);
     }
-  });
-
-  test('only smart unmentioned group calls opt in; DM reject callback has no silent option', () => {
-    const source = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-    assert.match(source, /const silentGroup = config\.c4\?\.smartNoMentionSilent === true && smartNoMention;/);
-    assert.equal((source.match(/silentStatus: silentGroup/g) || []).length, 1,
-      'only smart unmentioned groups opt in to silent status');
-    const groupRejectStart = source.indexOf('const groupRejectReply = async (notice) => {');
-    const groupRejectEnd = source.indexOf('\n    };', groupRejectStart);
-    assert.match(source.slice(groupRejectStart, groupRejectEnd), /silentGroup/);
-    const dmRejectStart = source.indexOf('const rejectReply = async () => {');
-    const dmRejectEnd = source.indexOf('\n    };', dmRejectStart);
-    assert.doesNotMatch(source.slice(dmRejectStart, dmRejectEnd), /silentGroup|silentStatus/);
+    const [dm, group] = callbacks;
+    assert.ok(!dm.includes('onStored'), 'DMs have no group cursor');
+    assert.match(group, /onStored: markCursorDelivered,/);
   });
 });

@@ -8,7 +8,7 @@
  */
 
 import * as lark from '@larksuiteoapi/node-sdk';
-import { getCredentials } from './config.js';
+import { getCredentials, MISSING_CREDENTIALS_MESSAGE } from './config.js';
 import { explainBotInfoError } from './bot-identity.js';
 import { createRedactingLogger, registerSecrets } from './redact.js';
 
@@ -25,7 +25,7 @@ export function getClient() {
   const creds = getCredentials();
 
   if (!creds.app_id || !creds.app_secret) {
-    throw new Error('FEISHU_APP_ID and FEISHU_APP_SECRET must be set in ~/zylos/.env');
+    throw new Error(MISSING_CREDENTIALS_MESSAGE);
   }
 
   registerSecrets(creds.app_secret);
@@ -34,7 +34,8 @@ export function getClient() {
     appSecret: creds.app_secret,
     appType: lark.AppType.SelfBuild,
     domain: lark.Domain.Feishu,  // Chinese version (feishu.cn)
-    loggerLevel: lark.LoggerLevel.error,
+    // The SDK's default logger prints caught AxiosErrors verbatim, including
+    // the tenant-token request body (app_secret). See src/lib/redact.js.
     logger: createRedactingLogger(),
   });
 
@@ -48,14 +49,18 @@ export function resetClient() {
   clientInstance = null;
 }
 
+export const BOT_INFO_TIMEOUT_MS = 10_000;
+
 /**
  * Get bot info (open_id, name, etc.)
  * Uses the /bot/v3/info endpoint
  */
-export const BOT_INFO_TIMEOUT_MS = 10_000;
-
 export async function getBotInfo() {
   const client = getClient();
+  // Bounded so a hung request (the SDK's axios instance has no timeout, and
+  // the tenant-token fetch it makes first takes no per-call timeout) cannot
+  // leave the caller waiting forever. `timeout` also reaches axios for the
+  // bot/info request itself.
   let timer;
   try {
     const timeout = new Promise((_, reject) => {

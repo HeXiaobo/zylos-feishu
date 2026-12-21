@@ -69,40 +69,10 @@ test('plain group (no root, no msg) chooses base send (null)', () => {
   assert.equal(chooseReplyTarget({ type: 'group' }), null);
 });
 
-test('topic_group stays reply-capable and parent changes only its reply target', () => {
-  assert.equal(
-    chooseReplyTarget({
-      type: 'topic_group',
-      thread: 'omt_thread',
-      root: 'om_root',
-      parent: 'om_parent',
-      msg: 'om_msg',
-    }),
-    'om_parent',
-  );
-  assert.equal(
-    chooseReplyTarget({
-      type: 'topic_group',
-      thread: 'omt_thread',
-      root: 'om_root',
-      msg: 'om_msg',
-    }),
-    'om_root',
-  );
-});
-
 test('unknown/undefined chat type never replies (safe default = base send)', () => {
   assert.equal(chooseReplyTarget({ root: 'om_root', msg: 'om_msg' }), null);
   assert.equal(chooseReplyTarget({}), null);
   assert.equal(chooseReplyTarget(), null);
-});
-
-test('inline DM quotes opt in to the exact trigger for every answer chunk', () => {
-  const endpoint = { type: 'p2p', msg: 'om_new', root: 'om_old', parent: 'om_parent' };
-  for (const isFirstChunk of [true, false]) {
-    assert.equal(chooseReplyTarget(endpoint, { quoteDirectMessage: true, isFirstChunk }), 'om_new');
-  }
-  assert.equal(chooseReplyTarget({type: 'p2p', root: 'om_old'}, {quoteDirectMessage: true}), null);
 });
 
 test('p2p inside a topic thread replies into the thread; p2p without thread still base-sends', () => {

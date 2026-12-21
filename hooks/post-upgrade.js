@@ -15,13 +15,15 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { requireCompatibleCore, requireMinCoreVersion } from './post-install-shared.js';
-import { installLarkCliTools, toolsEnabled } from './post-install-tools.js';
+import { DATA_DIR } from '../src/lib/config.js';
+import {
+  requireMinCoreVersion,
+  installLarkCliBinary,
+  installLarkCliSkills,
+  syncCredentialsToLarkCli,
+} from './post-install-shared.js';
 
-if (toolsEnabled()) {
-  requireCompatibleCore();
-  requireMinCoreVersion();
-}
+requireMinCoreVersion();
 
 const __filename_hook = fileURLToPath(import.meta.url);
 const __dirname_hook = path.dirname(__filename_hook);
@@ -49,8 +51,6 @@ function atomicWriteJSON(filePath, obj) {
   }
 }
 
-const HOME = process.env.HOME;
-const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
 const configPath = path.join(DATA_DIR, 'config.json');
 
 console.log('[post-upgrade] Running feishu-specific migrations...\n');
@@ -117,7 +117,7 @@ if (fs.existsSync(configPath)) {
     if (config.dmPolicy === undefined) {
       // Pre-whitelist config (very old, no whitelist field at all).
       // Default to 'owner' — the most restrictive safe default.
-      // Owner identity must be configured by a trusted local operator.
+      // Owner binding handles bootstrap: first DM user becomes owner.
       config.dmPolicy = 'owner';
       migrated = true;
       migrations.push(`Added dmPolicy=${config.dmPolicy}`);
@@ -314,12 +314,6 @@ if (fs.existsSync(configPath)) {
     } else {
       console.log('No config migrations needed.');
     }
-
-    if (!config.owner?.bound) {
-      console.log('\nOwner setup is required before owner-only DM access:');
-      console.log(`  Run locally: node "${path.join(SKILL_DIR, 'src/admin.js')}" set-owner <open_id>`);
-      console.log('  Replace <open_id> with the trusted operator\'s Feishu open_id.');
-    }
   } catch (err) {
     console.error('Config migration failed:', err.message);
     process.exit(1);
@@ -331,17 +325,17 @@ if (fs.existsSync(configPath)) {
 // lark-cli integration migration
 //
 // Legacy zylos-feishu installs (pre-bundle) have only .env credentials and
-// no lark-cli on PATH / no references/. This block brings them in line with
-// the current install layout. It is one call now: installLarkCliTools() runs
-// the three idempotent steps below, or nothing when the deployment did not
-// select the business tools (ZYLOS_FEISHU_TOOLS=off, issue #132).
+// no lark-cli on PATH / no references/. This block brings them in line
+// with the current install layout. All three steps are idempotent:
 //   - installLarkCliBinary:    no-op when `lark-cli` is already at target version
 //   - installLarkCliSkills:    no-op when all sub-skills present at target version
 //   - syncCredentialsToLarkCli: overwrites keychain every run, so secret
 //                                rotations propagate after `zylos upgrade feishu`
 console.log('\nEnsuring lark-cli integration is in place...');
 try {
-  installLarkCliTools({ skillDir: SKILL_DIR });
+  installLarkCliBinary();
+  installLarkCliSkills(SKILL_DIR);
+  syncCredentialsToLarkCli();
 } catch (err) {
   console.error('lark-cli integration migration failed:', err.message);
   process.exit(1);

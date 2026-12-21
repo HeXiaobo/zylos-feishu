@@ -133,7 +133,13 @@ async function fetchGroupMembers(chatId) {
 
     const items = res.data?.items || [];
     for (const item of items) {
-      if (item.name && item.member_id) {
+      if (!item.name || !item.member_id) continue;
+      if (Object.prototype.hasOwnProperty.call(members, item.name) && members[item.name] !== item.member_id) {
+        // A display name is not a stable identity. Keep it unresolved when
+        // two chat members share it instead of silently notifying one person.
+        members[item.name] = null;
+        console.warn(`[mention] Ambiguous live member name "${item.name}" in chat ${chatId} — refusing to resolve it`);
+      } else if (!Object.prototype.hasOwnProperty.call(members, item.name)) {
         members[item.name] = item.member_id;
       }
     }
@@ -444,34 +450,29 @@ export function buildMentionContent(text, context = {}) {
     return { msgType: 'text', content: text };
   }
 
-  const matches = [...text.matchAll(pattern)];
-  if (matches.length === 0) {
-    reportUnresolvedCandidates(text, map, chatId, reported);
-    return { msgType: 'text', content: text };
-  }
-
-  // Build post content elements
   const elements = [];
-  let lastIdx = 0;
-  for (const m of matches) {
-    if (m.index > lastIdx) {
-      elements.push({ tag: 'text', text: text.slice(lastIdx, m.index) });
+  let matched = false;
+  mapOutsideCode(text, (segment) => {
+    const matches = [...segment.matchAll(pattern)];
+    if (matches.length === 0) {
+      elements.push({ tag: 'text', text: segment });
+      return segment;
     }
-    const openId = map[m[1]];
-    noteResolutionOutcome(m[1], openId, { liveNames, chatId, reported });
-    if (openId) {
-      elements.push({ tag: 'at', user_id: openId });
-    } else {
-      elements.push({ tag: 'text', text: m[0] }); // preserve original @name
+    matched = true;
+    let lastIdx = 0;
+    for (const m of matches) {
+      if (m.index > lastIdx) elements.push({ tag: 'text', text: segment.slice(lastIdx, m.index) });
+      const openId = map[m[1]];
+      noteResolutionOutcome(m[1], openId, { liveNames, chatId, reported });
+      elements.push(openId ? { tag: 'at', user_id: openId } : { tag: 'text', text: m[0] });
+      lastIdx = m.index + m[0].length;
     }
-    lastIdx = m.index + m[0].length;
-  }
-  if (lastIdx < text.length) {
-    elements.push({ tag: 'text', text: text.slice(lastIdx) });
-  }
+    if (lastIdx < segment.length) elements.push({ tag: 'text', text: segment.slice(lastIdx) });
+    return segment;
+  });
 
   reportUnresolvedCandidates(text, map, chatId, reported);
-
+  if (!matched) return { msgType: 'text', content: text };
   const postContent = { zh_cn: { title: '', content: [elements] } };
   return { msgType: 'post', content: JSON.stringify(postContent) };
 }
@@ -486,6 +487,19 @@ export function buildMentionContent(text, context = {}) {
  * liveNames/chatId drive fallback and unresolved observability.
  */
 export function buildMentionMarkdown(text, context = {}) {
+  return buildMentionMarkup(text, context, (openId) => `<at id=${openId}></at>`);
+}
+
+/**
+ * Replace @mentions with the native post Markdown syntax.
+ * Post elements use user_id and display text; interactive cards use id-only
+ * tags, so the two formats must not be mixed.
+ */
+export function buildMentionPostMarkdown(text, context = {}) {
+  return buildMentionMarkup(text, context, (openId, name) => `<at user_id="${openId}">${name}</at>`);
+}
+
+function buildMentionMarkup(text, context, renderMention) {
   const map = context.map !== undefined ? context.map : mentionMap; // snapshot to avoid race with async sync
   const liveNames = context.liveNames || null;
   const chatId = context.chatId || null;
@@ -496,14 +510,11 @@ export function buildMentionMarkdown(text, context = {}) {
     return text;
   }
 
-  const result = text.replace(pattern, (match, name) => {
+  const result = mapOutsideCode(text, (segment) => segment.replace(pattern, (match, name) => {
     const openId = map[name];
     noteResolutionOutcome(name, openId, { liveNames, chatId, reported });
-    if (openId) {
-      return `<at id=${openId}></at>`;
-    }
-    return match;
-  });
+    return openId ? renderMention(openId, name) : match;
+  }));
 
   reportUnresolvedCandidates(text, map, chatId, reported);
   return result;

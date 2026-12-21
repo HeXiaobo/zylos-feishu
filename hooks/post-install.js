@@ -17,16 +17,17 @@ import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import { fileURLToPath } from 'url';
-import { requireCompatibleCore, requireMinCoreVersion } from './post-install-shared.js';
-import { installLarkCliTools, toolsEnabled } from './post-install-tools.js';
+import { DATA_DIR, ZYLOS_DIR } from '../src/lib/config.js';
+import {
+  requireMinCoreVersion,
+  installLarkCliBinary,
+  installLarkCliSkills,
+  syncCredentialsToLarkCli,
+} from './post-install-shared.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SKILL_DIR = path.resolve(__dirname, '..');
-
-const HOME = process.env.HOME;
-const DATA_DIR = path.join(HOME, 'zylos/components/feishu');
-const ENV_FILE = path.join(HOME, 'zylos/.env');
 
 // Minimal initial config - full defaults are in src/lib/config.js
 const INITIAL_CONFIG = {
@@ -70,23 +71,7 @@ if (!fs.existsSync(configPath)) {
   console.log('\nConfig already exists, skipping.');
 }
 
-// 3. Check environment variables (informational)
-console.log('\nChecking environment variables...');
-let envContent = '';
-try {
-  envContent = fs.readFileSync(ENV_FILE, 'utf8');
-} catch (e) {}
-
-const hasAppId = envContent.includes('FEISHU_APP_ID');
-const hasAppSecret = envContent.includes('FEISHU_APP_SECRET');
-
-if (!hasAppId || !hasAppSecret) {
-  console.log('  FEISHU_APP_ID and/or FEISHU_APP_SECRET not yet in .env.');
-} else {
-  console.log('  Credentials found.');
-}
-
-// 4. Connection mode and related config (terminal mode only)
+// 3. Connection mode and related config (terminal mode only)
 if (isInteractive) {
   console.log('\nConnection Mode:');
   console.log('  1) websocket - Feishu SDK long connection (simpler, no public URL needed)');
@@ -121,16 +106,13 @@ if (isInteractive) {
   console.log(`\n  Connection mode set to: ${mode}`);
 }
 
-// 5. lark-cli integration (business tools; idempotent — safe to re-run).
-//    A messaging-only deployment sets ZYLOS_FEISHU_TOOLS=off and this whole
-//    block becomes a no-op (issue #132). Unset keeps the old behaviour.
+// 4. lark-cli integration (idempotent — safe to re-run on reinstall)
+requireMinCoreVersion();
 console.log('\nIntegrating lark-cli...');
 try {
-  if (toolsEnabled()) {
-    requireCompatibleCore();
-    requireMinCoreVersion();
-  }
-  installLarkCliTools({ skillDir: SKILL_DIR });
+  installLarkCliBinary();
+  installLarkCliSkills(SKILL_DIR);
+  syncCredentialsToLarkCli();
 } catch (err) {
   console.error('lark-cli integration failed:', err.message);
   process.exit(1);
@@ -143,7 +125,7 @@ console.log('\n[post-install] Complete!');
 // Read domain from zylos config for webhook URL display
 let webhookUrl = 'https://<your-domain>/feishu/webhook';
 try {
-  const zylosConfig = JSON.parse(fs.readFileSync(path.join(HOME, 'zylos/.zylos/config.json'), 'utf8'));
+  const zylosConfig = JSON.parse(fs.readFileSync(path.join(ZYLOS_DIR, '.zylos/config.json'), 'utf8'));
   if (zylosConfig.domain) {
     const protocol = zylosConfig.protocol || 'https';
     webhookUrl = `${protocol}://${zylosConfig.domain}/feishu/webhook`;
@@ -174,7 +156,5 @@ if (chosenMode === 'webhook') {
 }
 
 console.log('');
-console.log('Owner initialization (required before owner-only DM access):');
-console.log(`  Run locally: node "${path.join(SKILL_DIR, 'src/admin.js')}" set-owner <open_id>`);
-console.log('  Replace <open_id> with the trusted operator\'s Feishu open_id.');
+console.log('First private message to the bot will auto-bind the sender as owner.');
 console.log('========================================');

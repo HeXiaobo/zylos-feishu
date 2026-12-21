@@ -31,11 +31,8 @@ test('WebSocket mode: WSClient and EventDispatcher get the redacting SDK logger'
   const client = ws.slice(ws.indexOf('new Lark.WSClient({'), ws.indexOf('});', ws.indexOf('new Lark.WSClient({')));
   assert.match(client, /logger: createRedactingLogger\(\),/);
   assert.match(ws, /new Lark\.EventDispatcher\(\{ logger: createRedactingLogger\(\) \}\)/);
-  const clients = INDEX.match(/new Lark\.(WSClient|EventDispatcher|Client)\(/g) || [];
-  assert.equal(clients.length, 3,
-    'the Task v2 subscription client and WebSocket clients are all built in index.js');
-  const taskClient = INDEX.slice(INDEX.indexOf('new Lark.Client({'), INDEX.indexOf('}),', INDEX.indexOf('new Lark.Client({')));
-  assert.match(taskClient, /logger: createRedactingLogger\(\),/);
+  assert.equal((INDEX.match(/new Lark\.(WSClient|EventDispatcher|Client)\(/g) || []).length, 2,
+    'no other SDK client is built in index.js (lib/client.js builds the API Client)');
 });
 
 test('webhook mode never logs raw request bodies, headers, signatures or the event', () => {
@@ -45,10 +42,8 @@ test('webhook mode never logs raw request bodies, headers, signatures or the eve
   const logCalls = webhook.match(/console\.(log|info|warn|error|debug)\([^\n]*/g) || [];
   assert.ok(logCalls.length > 0);
   for (const call of logCalls) {
-    const interpolations = [...call.matchAll(/\$\{([^}]*)\}/g)].map((match) => match[1]).join(' ');
-    const code = call.replace(/'[^']*'|"[^"]*"|`[^`]*`/g, '');
     assert.ok(!/\breq\.(body|headers|rawBody|query)\b|\bevent\b[^.]|\bevent\)|signature|encrypt\b|challenge|verificationToken|eventToken|\btoken\b/i
-      .test(`${code} ${interpolations}`), `webhook log line may print request data: ${call}`);
+      .test(call.replace(/'[^']*'|`[^`$]*`/g, '')), `webhook log line may print request data: ${call}`);
   }
 });
 
