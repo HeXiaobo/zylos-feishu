@@ -487,6 +487,19 @@ export function buildMentionContent(text, context = {}) {
  * liveNames/chatId drive fallback and unresolved observability.
  */
 export function buildMentionMarkdown(text, context = {}) {
+  return buildMentionMarkup(text, context, (openId) => `<at id=${openId}></at>`);
+}
+
+/**
+ * Replace @mentions with the native post Markdown syntax.
+ * Post elements use user_id and display text; interactive cards use id-only
+ * tags, so the two formats must not be mixed.
+ */
+export function buildMentionPostMarkdown(text, context = {}) {
+  return buildMentionMarkup(text, context, (openId, name) => `<at user_id="${openId}">${name}</at>`);
+}
+
+function buildMentionMarkup(text, context, renderMention) {
   const map = context.map !== undefined ? context.map : mentionMap; // snapshot to avoid race with async sync
   const liveNames = context.liveNames || null;
   const chatId = context.chatId || null;
@@ -500,8 +513,7 @@ export function buildMentionMarkdown(text, context = {}) {
   const result = mapOutsideCode(text, (segment) => segment.replace(pattern, (match, name) => {
     const openId = map[name];
     noteResolutionOutcome(name, openId, { liveNames, chatId, reported });
-    if (openId) return `<at id=${openId}></at>`;
-    return match;
+    return openId ? renderMention(openId, name) : match;
   }));
 
   reportUnresolvedCandidates(text, map, chatId, reported);

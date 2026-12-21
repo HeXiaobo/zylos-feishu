@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import {
   buildMentionContent,
   buildMentionMarkdown,
+  buildMentionPostMarkdown,
   getMentionMap,
   resolveMentionMapForChat,
   _setMapForTest,
@@ -220,6 +221,11 @@ describe('buildMentionMarkdown', () => {
     const result2 = buildMentionMarkdown('@吴优');
     assert.equal(result2, '<at id=ou_zzz></at>');
   });
+
+  it('post Markdown uses user_id syntax with display name', () => {
+    const result = buildMentionPostMarkdown('请 @吴优 查看', { map: { '吴优': 'ou_post' } });
+    assert.equal(result, '请 <at user_id="ou_post">吴优</at> 查看');
+  });
 });
 
 // ---------- override_map merge priority ----------
@@ -325,6 +331,17 @@ describe('resolveMentionMapForChat (issue #81)', () => {
     assert.equal(atElements.length, 1);
     assert.equal(atElements[0].user_id, 'ou_wangxin_live');
     assert.equal(_getMentionDiagnosticsForTest().unresolvedMentions, 0);
+  });
+
+  it('plain attachment caption uses the target chat member mention', async () => {
+    _setMapForTest({});
+    _setFetchMembersForTest(async () => ({ '张三': 'ou_attachment' }));
+    const ctx = await resolveMentionMapForChat('oc_attachment');
+    const result = buildMentionContent('@张三 请确认', ctx);
+    assert.deepEqual(JSON.parse(result.content).zh_cn.content[0], [
+      { tag: 'at', user_id: 'ou_attachment' },
+      { tag: 'text', text: ' 请确认' },
+    ]);
   });
 
   it('negative sample: fallback to a known-wrong open_id is observable (warn + counter), never silent', async () => {

@@ -22,7 +22,7 @@ import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
 import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
 import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
-import { initMention, buildMentionContent, buildMentionMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
+import { initMention, buildMentionContent, buildMentionMarkdown, buildMentionPostMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
 
 // Same log redaction as the service (src/lib/redact.js).
 installConsoleRedaction();
@@ -427,15 +427,16 @@ async function sendAttachments(files) {
   const mentionContext = chunks.length ? await buildMentionContext() : {};
   let sent = 0;
   for (const [index, chunk] of chunks.entries()) {
+    const plainMention = buildMentionContent(chunk, mentionContext);
+    const plainContent = plainMention.msgType === 'post'
+      ? JSON.parse(plainMention.content).zh_cn.content[0]
+      : plainMention.content;
     if (images.length && index === chunks.length - 1) {
       const body = useCard
-        ? [{ tag: 'md', text: buildMentionMarkdown(chunk, mentionContext) }]
-        : (() => {
-            const mention = buildMentionContent(chunk, mentionContext);
-            return mention.msgType === 'post'
-              ? JSON.parse(mention.content).zh_cn.content[0]
-              : buildPostTextParagraph(mention.content);
-          })();
+        ? [{ tag: 'md', text: buildMentionPostMarkdown(chunk, mentionContext) }]
+        : plainMention.msgType === 'post'
+          ? plainContent
+          : buildPostTextParagraph(plainContent);
       const content = [body, ...images.map(image => [image])];
       await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
     } else if (useCard) {
@@ -445,10 +446,10 @@ async function sendAttachments(files) {
         await sendAttachmentMessage(card, 'interactive', isFirstChunk);
       } catch (error) {
         console.log('[feishu] Card send failed, falling back to text:', error.message);
-        await sendAttachmentMessage(chunk, 'text', isFirstChunk);
+        await sendAttachmentMessage(plainMention.content, plainMention.msgType, isFirstChunk);
       }
     } else {
-      await sendAttachmentMessage(chunk, 'text', sent++ === 0);
+      await sendAttachmentMessage(plainMention.content, plainMention.msgType, sent++ === 0);
     }
   }
   if (!chunks.length && images.length) {
