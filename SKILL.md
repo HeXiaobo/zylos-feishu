@@ -1,6 +1,6 @@
 ---
 name: feishu
-version: 0.5.0
+version: 0.5.0-3ai.1
 description: >-
   Feishu (飞书, China) channel, WebSocket or webhook mode. Use to reply to or
   send messages and media to Feishu users or groups, manage DM or group access,

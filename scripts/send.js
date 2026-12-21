@@ -424,17 +424,23 @@ async function sendAttachments(files) {
 
   const useCard = config.message?.useMarkdownCard && hasMarkdownContent(message);
   const chunks = message.trim() ? splitMessage(message, MAX_LENGTH) : [];
+  const mentionContext = chunks.length ? await buildMentionContext() : {};
   let sent = 0;
   for (const [index, chunk] of chunks.entries()) {
     if (images.length && index === chunks.length - 1) {
       const body = useCard
-        ? [{ tag: 'md', text: chunk }]
-        : buildPostTextParagraph(chunk);
+        ? [{ tag: 'md', text: buildMentionMarkdown(chunk, mentionContext) }]
+        : (() => {
+            const mention = buildMentionContent(chunk, mentionContext);
+            return mention.msgType === 'post'
+              ? JSON.parse(mention.content).zh_cn.content[0]
+              : buildPostTextParagraph(mention.content);
+          })();
       const content = [body, ...images.map(image => [image])];
       await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
     } else if (useCard) {
       const isFirstChunk = sent++ === 0;
-      const card = buildMarkdownCard(convertAtMentionsForCard(chunk));
+      const card = buildMarkdownCard(convertAtMentionsForCard(buildMentionMarkdown(chunk, mentionContext)));
       try {
         await sendAttachmentMessage(card, 'interactive', isFirstChunk);
       } catch (error) {

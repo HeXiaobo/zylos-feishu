@@ -365,10 +365,14 @@ export function buildMarkdownElements(text) {
   const sections = [];
   let section = [];
   let inCodeFence = false;
-  for (const line of source.split('\n')) {
+  const lines = source.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     const trimmed = line.trim();
-    if (/^```/.test(trimmed)) inCodeFence = !inCodeFence;
-    if (!inCodeFence && /^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+    if (/^(?:```|~~~)/.test(trimmed)) inCodeFence = !inCodeFence;
+    const isSetextHeading = index > 0 && lines[index - 1].trim() !== '' &&
+      (index < 2 || lines[index - 2].trim() === '') && /^---+$/.test(trimmed);
+    if (!inCodeFence && !isSetextHeading && /^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
       if (section.join('\n').trim()) sections.push(section.join('\n').trim());
       section = [];
     } else {
@@ -385,7 +389,7 @@ export function buildMarkdownElements(text) {
 export function buildCardSummary(text, maxLength = 120) {
   const source = typeof text === 'string' ? text : String(text ?? '');
   const summary = source
-    .replace(/```[\s\S]*?```/g, '')
+    .replace(/(?:```|~~~)[\s\S]*?(?:```|~~~)/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^(?:---+|\*\*\*+|___+)$/gm, '')
