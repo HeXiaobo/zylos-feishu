@@ -22,8 +22,12 @@ function runMedia({ endpoint = 'oc_test|type:p2p|root:om_old|parent:om_parent|ms
     const mock = (source) => ({ url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true });
     function resolve(specifier, context, nextResolve) {
       if (specifier === 'dotenv') return mock('export default { config() {} };');
-      if (specifier === 'fs') return mock(\`
-        export default { readFileSync(file) {
+      if (specifier === 'fs' || specifier === 'node:fs') return mock(\`
+        export default { statSync(file) {
+          record('statFile', file);
+          if (options.missing) throw Object.assign(new Error('ENOENT: synthetic card missing'), { code: 'ENOENT' });
+          return { isFile: () => true };
+        }, readFileSync(file) {
           record('readFile', file);
           if (file.endsWith('/.internal-token')) return 'synthetic-internal-token';
           if (options.missing) throw new Error('ENOENT: synthetic card missing');
@@ -49,6 +53,8 @@ function runMedia({ endpoint = 'oc_test|type:p2p|root:om_old|parent:om_parent|ms
           if (outcome === 'throw') throw new Error('synthetic reply error');
           return { success: outcome, message: 'synthetic reply rejected' };
         }
+        export const sendMarkdownCard = async (...args) => { throw new Error('Unexpected markdown card send'); };
+        export const replyMarkdownCard = async (...args) => { throw new Error('Unexpected markdown card reply'); };
         export const sendToGroup = async (...args) => { throw new Error('Unexpected text send'); };
         export const uploadImage = async (...args) => { record('uploadImage', ...args); return { success: true, imageKey: 'img_synthetic' }; };
         export const sendImage = async (...args) => { record('sendImage', ...args); return { success: true }; };
@@ -101,22 +107,22 @@ test('C4 card media sends Card 2.0 unchanged to the p2p main chat, never its inh
   assert.deepEqual(platformCalls(result), [{ method: 'sendMessage', args: ['oc_test', JSON.stringify(card), 'chat_id', 'interactive'] }]);
   assert.equal(result.calls.some(call => call.method === 'typingDone'), true);
   const history = result.calls.find(call => call.method === 'recordOutgoing');
-  assert.equal(JSON.parse(history.args[1].body).text, '[sent card]');
+  assert.equal(JSON.parse(history.args[1].body).text, '[sent card] card');
 });
 
 test('C4 card media stays in a group topic and falls back from parent to root', () => {
   const result = runMedia({ endpoint: 'oc_test|type:topic_group|root:om_root|parent:om_parent|msg:om_trigger', replies: [false, true] });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(platformCalls(result), [
-    { method: 'replyToMessage', args: ['om_parent', JSON.stringify(card), 'interactive'] },
-    { method: 'replyToMessage', args: ['om_root', JSON.stringify(card), 'interactive'] },
+    { method: 'replyToMessage', args: ['om_parent', JSON.stringify(card), 'interactive', { replyInThread: false }] },
+    { method: 'replyToMessage', args: ['om_root', JSON.stringify(card), 'interactive', { replyInThread: false }] },
   ]);
 });
 
 test('C4 card media uses the group mention target when no topic exists', () => {
   const result = runMedia({ endpoint: 'oc_test|type:group|msg:om_trigger' });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(platformCalls(result), [{ method: 'replyToMessage', args: ['om_trigger', JSON.stringify(card), 'interactive'] }]);
+  assert.deepEqual(platformCalls(result), [{ method: 'replyToMessage', args: ['om_trigger', JSON.stringify(card), 'interactive', { replyInThread: false }] }]);
 });
 
 test('C4 card media keeps the existing base-send fallback after parent and root failure', () => {
@@ -133,13 +139,20 @@ for (const [name, options] of [
   ['null', { contents: 'null' }],
   ['array', { contents: '[]' }],
   ['wrong schema', { contents: JSON.stringify({ schema: '1.0', body: { elements: [] } }) }],
-  ['missing elements', { contents: JSON.stringify({ schema: '2.0', body: {} }) }],
+  ['missing body', { contents: JSON.stringify({ schema: '2.0' }) }],
 ]) {
   test(`C4 card media rejects ${name} before platform calls or success records`, () => {
     const result = runMedia(options);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, name === 'invalid JSON' ? /Invalid card JSON file/
-      : name === 'missing file' ? /ENOENT/ : /Expected a Feishu Card 2.0 JSON file/);
+    const expectedError = {
+      'invalid JSON': /ERR_CARD_JSON: invalid JSON/,
+      'missing file': /ERR_CARD_PATH: cannot stat .*ENOENT/,
+      null: /ERR_CARD_JSON: top-level value must be an object/,
+      array: /ERR_CARD_JSON: top-level value must be an object/,
+      'wrong schema': /ERR_CARD_SCHEMA: expected schema "2.0"/,
+      'missing body': /ERR_CARD_SCHEMA: missing body object/,
+    }[name];
+    assert.match(result.stderr, expectedError);
     assert.doesNotMatch(result.stderr, /private synthetic content/);
     assert.deepEqual(platformCalls(result), []);
     assert.equal(result.calls.some(call => ['typingDone', 'recordOutgoing'].includes(call.method)), false);
