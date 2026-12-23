@@ -35,7 +35,7 @@ import fs from 'fs';
 import path from 'path';
 import { getClient } from './client.js';
 import { getConfig, DATA_DIR } from './config.js';
-import { mapOutsideCode } from './at-mention.js';
+import { buildPostTextParagraph, mapOutsideCode } from './at-mention.js';
 
 const CACHE_PATH = path.join(DATA_DIR, 'mention-cache.json');
 
@@ -415,12 +415,73 @@ export function initMention() {
  * Build a regex pattern from a mention map's keys.
  * Names sorted by length (longest first) to avoid partial matches.
  */
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function buildMentionPattern(map) {
   const names = Object.keys(map);
   if (names.length === 0) return null;
   const sorted = names.sort((a, b) => b.length - a.length);
-  const escaped = sorted.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const escaped = sorted.map(escapeRegex);
   return new RegExp(`@(${escaped.join('|')})`, 'g');
+}
+
+/** Add native mention markers for configured people named at a request line's start. */
+export function addAutoAt(text, names, context = {}) {
+  if (!Array.isArray(names) || !names.length || typeof text !== 'string' || context.chatType === 'p2p') return text;
+  const map = context.map !== undefined ? context.map : mentionMap;
+  const targets = new Map();
+  for (const name of names) {
+    if (typeof name === 'string' && name && map[name]) targets.set(map[name], true);
+  }
+  if (!targets.size) return text;
+
+  const alreadyAt = new Set();
+  const existingPattern = buildMentionPattern(map);
+  mapOutsideCode(text, segment => {
+    for (const match of segment.matchAll(existingPattern)) {
+      const id = map[match[1]];
+      if (targets.has(id)) alreadyAt.add(id);
+    }
+    // Text may already carry a native <at user_id="..."> tag.
+    for (const id of targets.keys()) {
+      if (new RegExp(`<at\\b[^>]*${escapeRegex(id)}`).test(segment)) alreadyAt.add(id);
+    }
+    return segment;
+  });
+
+  const aliasesById = [...targets.keys()].map(id => [id, Object.keys(map)
+    .filter(name => map[name] === id)
+    .sort((a, b) => b.length - a.length)]);
+  const added = new Set(alreadyAt);
+  let inFence = false;
+  const result = text.split(/(?<=\n)/).map(line => {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence || /^\s*>/.test(line)) return line;
+    const safe = line.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`]*`/g, value => ' '.repeat(value.length))
+      .replace(/!?\[[^\]]*\]\([^)]*\)/g, value => ' '.repeat(value.length));
+    for (const [id, aliases] of aliasesById) {
+      if (added.has(id)) continue;
+      for (const name of aliases) {
+        const escaped = escapeRegex(name);
+        const boundary = name.length === 1 && /^\p{Script=Han}$/u.test(name) ? '(?!\\p{Script=Han})' : '';
+        const request = new RegExp(`^(\\s*)(?:请|麻烦|辛苦)\\s*(${escaped})${boundary}`, 'u');
+        const direct = new RegExp(`^(\\s*)(${escaped})${boundary}(?=[，,:：])`, 'u');
+        const match = safe.match(request) || safe.match(direct);
+        if (match) {
+          const nameIndex = match[0].lastIndexOf(name);
+          added.add(id);
+          return line.slice(0, nameIndex) + '@' + line.slice(nameIndex);
+        }
+      }
+    }
+    return line;
+  });
+  return result.join('');
 }
 
 /**
@@ -445,34 +506,20 @@ export function buildMentionContent(text, context = {}) {
   const chatId = context.chatId || null;
   const reported = new Set();
   const pattern = buildMentionPattern(map);
-  if (!pattern) {
-    reportUnresolvedCandidates(text, map, chatId, reported);
-    return { msgType: 'text', content: text };
+  let matched = false;
+  let markedText = text;
+  if (pattern) {
+    markedText = mapOutsideCode(text, segment => segment.replace(pattern, (match, name) => {
+      matched = true;
+      const openId = map[name];
+      noteResolutionOutcome(name, openId, { liveNames, chatId, reported });
+      return openId ? `<at user_id="${openId}">${name}</at>` : match;
+    }));
   }
 
-  const elements = [];
-  let matched = false;
-  mapOutsideCode(text, (segment) => {
-    const matches = [...segment.matchAll(pattern)];
-    if (matches.length === 0) {
-      elements.push({ tag: 'text', text: segment });
-      return segment;
-    }
-    matched = true;
-    let lastIdx = 0;
-    for (const m of matches) {
-      if (m.index > lastIdx) elements.push({ tag: 'text', text: segment.slice(lastIdx, m.index) });
-      const openId = map[m[1]];
-      noteResolutionOutcome(m[1], openId, { liveNames, chatId, reported });
-      elements.push(openId ? { tag: 'at', user_id: openId } : { tag: 'text', text: m[0] });
-      lastIdx = m.index + m[0].length;
-    }
-    if (lastIdx < segment.length) elements.push({ tag: 'text', text: segment.slice(lastIdx) });
-    return segment;
-  });
-
   reportUnresolvedCandidates(text, map, chatId, reported);
-  if (!matched) return { msgType: 'text', content: text };
+  const elements = buildPostTextParagraph(markedText);
+  if (!matched && !elements.some(element => element.tag === 'at')) return { msgType: 'text', content: text };
   const postContent = { zh_cn: { title: '', content: [elements] } };
   return { msgType: 'post', content: JSON.stringify(postContent) };
 }

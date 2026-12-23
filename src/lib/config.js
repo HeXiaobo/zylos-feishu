@@ -39,6 +39,8 @@ export const DEFAULT_CONFIG = {
   dmAllowFrom: [],
   // Group policy: 'open' (all groups), 'allowlist' (only configured groups), 'disabled' (no groups)
   groupPolicy: 'allowlist',
+  // Optional names eligible for automatic @ in group requests. Empty disables it.
+  mention: { auto_at_names: [] },
   // Per-group configuration map
   // Format: { "oc_xxx": { name, mode, requireMention, allowFrom, historyLimit } }
   // mode: "mention" (respond to @mentions) or "smart" (receive all messages)

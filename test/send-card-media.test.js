@@ -65,6 +65,7 @@ function runMedia({ endpoint = 'oc_test|type:p2p|root:om_old|parent:om_parent|ms
       \`);
       if (specifier.endsWith('/mention.js')) return mock(\`
         export function initMention() {}
+        export const addAutoAt = (text) => text;
         export const buildMentionContent = () => { throw new Error('Unexpected text conversion'); };
         export const buildMentionMarkdown = () => { throw new Error('Unexpected card conversion'); };
         export const buildMentionPostMarkdown = () => { throw new Error('Unexpected card conversion'); };

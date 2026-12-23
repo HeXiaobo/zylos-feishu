@@ -24,7 +24,7 @@ import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
 import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
 import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
-import { initMention, buildMentionContent, buildMentionMarkdown, buildMentionPostMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
+import { initMention, addAutoAt, buildMentionContent, buildMentionMarkdown, buildMentionPostMarkdown, resolveMentionMapForChat } from '../src/lib/mention.js';
 
 // Same log redaction as the service (src/lib/redact.js).
 installConsoleRedaction();
@@ -81,6 +81,17 @@ if (!config.enabled) {
 
 // Load the configured fallback map before resolving the target chat's members.
 initMention();
+
+async function applyAutoAt(text, mentionContext = null) {
+  if (parsedEndpoint.type !== 'group' || !config.mention?.auto_at_names?.length) return text;
+  try {
+    mentionContext ||= await buildMentionContext();
+    return addAutoAt(text, config.mention.auto_at_names, { ...mentionContext, chatType: parsedEndpoint.type });
+  } catch (err) {
+    console.warn(`[feishu] Automatic @ failed; sending original text: ${err.message}`);
+    return text;
+  }
+}
 
 async function buildMentionContext() {
   const { chatId, type } = parsedEndpoint;
@@ -245,6 +256,7 @@ async function sendCardChunk(chunk, isFirstChunk) {
  * Reply failures fall back to sendMessage (DM) or sendToGroup (group).
  */
 async function sendText(endpoint, text) {
+  text = await applyAutoAt(text);
   const useCard = shouldUseCard(config.message, text, hasMarkdownContent);
   const maxLen = useCard ? CARD_MAX_LENGTH : MAX_LENGTH;
   const chunks = splitMessage(text, maxLen);
@@ -460,9 +472,10 @@ async function sendAttachments(files) {
     }
   }
 
-  const useCard = shouldUseCard(config.message, message, hasMarkdownContent);
-  const chunks = message.trim() ? splitMessage(message, MAX_LENGTH) : [];
-  const mentionContext = chunks.length ? await buildMentionContext() : {};
+  const mentionContext = message.trim() ? await buildMentionContext() : {};
+  const caption = message.trim() ? await applyAutoAt(message, mentionContext) : message;
+  const useCard = shouldUseCard(config.message, caption, hasMarkdownContent);
+  const chunks = caption.trim() ? splitMessage(caption, MAX_LENGTH) : [];
   let sent = 0;
   for (const [index, chunk] of chunks.entries()) {
     const plainMention = buildMentionContent(chunk, mentionContext);
