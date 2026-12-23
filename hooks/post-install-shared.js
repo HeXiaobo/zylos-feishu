@@ -66,22 +66,13 @@ const LOG_PREFIX = '[zylos-feishu]';
 const SKILLS_VERSION_FILE = '.lark-cli-version';
 
 function semverCompare(a, b) {
-  const parse = (version) => {
-    const [core, ...suffix] = String(version).split('-');
-    return { core: core.split('.').map(Number), suffix: suffix.join('-') };
-  };
-  const pa = parse(a);
-  const pb = parse(b);
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) {
-    if ((pa.core[i] || 0) < (pb.core[i] || 0)) return -1;
-    if ((pa.core[i] || 0) > (pb.core[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
   }
-  // 3AI channel versions intentionally sort after the matching upstream
-  // release so an installed 0.5.0 is upgraded to 0.5.0-3ai.1.
-  if (!pa.suffix && !pb.suffix) return 0;
-  if (!pa.suffix) return -1;
-  if (!pb.suffix) return 1;
-  return pa.suffix.localeCompare(pb.suffix, undefined, { numeric: true });
+  return 0;
 }
 
 /**

@@ -18,6 +18,7 @@ import path from 'path';
 
 import { getConfig, DATA_DIR } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
+import { shouldUseCard } from '../src/lib/card-mode.js';
 import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-mention.js';
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
 import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
@@ -243,7 +244,7 @@ async function sendCardChunk(chunk, isFirstChunk) {
  * Reply failures fall back to sendMessage (DM) or sendToGroup (group).
  */
 async function sendText(endpoint, text) {
-  const useCard = config.message?.useMarkdownCard && hasMarkdownContent(text);
+  const useCard = shouldUseCard(config.message, text, hasMarkdownContent);
   const maxLen = useCard ? CARD_MAX_LENGTH : MAX_LENGTH;
   const chunks = splitMessage(text, maxLen);
   const { chatId, root, parent, msg, type } = parsedEndpoint;
@@ -422,7 +423,7 @@ async function sendAttachments(files) {
     }
   }
 
-  const useCard = config.message?.useMarkdownCard && hasMarkdownContent(message);
+  const useCard = shouldUseCard(config.message, message, hasMarkdownContent);
   const chunks = message.trim() ? splitMessage(message, MAX_LENGTH) : [];
   const mentionContext = chunks.length ? await buildMentionContext() : {};
   let sent = 0;

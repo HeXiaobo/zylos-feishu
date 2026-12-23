@@ -325,6 +325,7 @@ In the Feishu developer console ([open.feishu.cn/app](https://open.feishu.cn/app
 **Both modes:**
 1. Enable **Bot** capability (添加应用能力 -> 机器人)
 2. Subscribe to event: `im.message.receive_v1`
+3. To enable owner-invited group auto-allowlisting, also subscribe to `im.chat.member.bot.added_v1`. This feature is off by default and is controlled by `message.autoAllowOwnerInvitedGroups`.
 
 **WebSocket mode:**
 3. In Event Subscriptions, select **长连接** (long connection) mode
@@ -446,12 +447,16 @@ Outgoing messages can be rendered as interactive cards with proper markdown form
 ```json
 {
   "message": {
-    "useMarkdownCard": true
+    "useMarkdownCard": true,
+    "cardMode": "always",
+    "autoAllowOwnerInvitedGroups": false
   }
 }
 ```
 
-On by default. Note mobile display limitation: cards cannot be long-pressed to copy on mobile. Can be disabled via `node admin.js set-markdown-card off`. When enabled (cards cannot be long-pressed to copy on mobile). When enabled, messages containing markdown are auto-detected and sent as cards; plain text messages are sent normally. Falls back to plain text if card sending fails.
+`useMarkdownCard` defaults to `true`. `cardMode` defaults to markdown detection: missing or any value other than `always` sends markdown text as a card and plain text normally. Set `cardMode` to `always` to send all text as cards. When `useMarkdownCard` is `false`, text always uses plain messages regardless of `cardMode`. Card send failures fall back to plain text.
+
+`autoAllowOwnerInvitedGroups` defaults to `false`. Set it to `true` to automatically add a group in mention mode when the bound owner invites this bot. The app ID must match, and an existing group entry is left unchanged. Subscribe to `im.chat.member.bot.added_v1` in the Feishu developer console for either connection mode. The feature does not change config while disabled.
 
 ## Session Groups (multi-session Core)
 
