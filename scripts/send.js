@@ -6,6 +6,7 @@
  *   ./send.js <endpoint_id> "message text"
  *   ./send.js <endpoint_id> "[MEDIA:image]/path/to/image.png"
  *   ./send.js <endpoint_id> "[MEDIA:file]/path/to/document.pdf"
+ *   ./send.js <endpoint_id> "[MEDIA:card]/path/to/card.json"
  *
  * Exit codes:
  *   0 - Success
@@ -320,7 +321,7 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
 }
 
 /**
- * Send media (image or file).
+ * Send media (image, file, or a Card 2.0 JSON file).
  * Thread-aware: in topic threads, reply to parent||root to stay in topic.
  */
 async function sendMedia(type, filePath) {
@@ -329,7 +330,43 @@ async function sendMedia(type, filePath) {
   // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint);
 
-  if (type === 'image') {
+  if (type === 'card') {
+    let cardJson;
+    try {
+      cardJson = fs.readFileSync(trimmedPath, 'utf8');
+    } catch (error) {
+      throw new Error(`Cannot read card JSON file: ${error.code || error.message}`);
+    }
+    let card;
+    try {
+      card = JSON.parse(cardJson);
+    } catch {
+      throw new Error('Invalid card JSON file');
+    }
+    if (!card || typeof card !== 'object' || Array.isArray(card)) {
+      throw new Error('Expected a Card 2.0 object');
+    }
+    if (card.schema !== '2.0' || !card.body || typeof card.body !== 'object' || Array.isArray(card.body) || !Array.isArray(card.body.elements)) {
+      throw new Error('Expected Card 2.0 with body.elements array');
+    }
+    // Preserve the validated source bytes so every card property, including
+    // header.template, reaches Feishu unchanged.
+    if (replyTarget) {
+      const targets = [replyTarget];
+      if (parent && root && parent !== root) targets.push(root);
+      for (const target of targets) {
+        try {
+          const result = await replyToMessage(target, cardJson, 'interactive', threadOpts());
+          if (result.success) return;
+          console.log('[feishu] Card reply failed, falling back:', result.message);
+        } catch (err) {
+          console.log('[feishu] Card reply threw, falling back:', err.message);
+        }
+      }
+    }
+    const sendResult = await sendMessage(chatId, cardJson, 'chat_id', 'interactive');
+    if (!sendResult.success) throw new Error(`Failed to send card: ${sendResult.message}`);
+  } else if (type === 'image') {
     const uploadResult = await uploadImage(trimmedPath);
     if (!uploadResult.success) {
       throw new Error(`Failed to upload image: ${uploadResult.message}`);
@@ -531,7 +568,7 @@ async function send() {
     } else if (mediaMatch) {
       const [, mediaType, mediaPath] = mediaMatch;
       await sendMedia(mediaType, mediaPath);
-      await recordOutgoing(mediaType === 'image' ? '[sent image]' : '[sent file]');
+      await recordOutgoing(mediaType === 'card' ? '[sent card]' : mediaType === 'image' ? '[sent image]' : '[sent file]');
     } else {
       await sendText(endpointId, message);
       await recordOutgoing(message);
