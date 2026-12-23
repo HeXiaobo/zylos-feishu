@@ -19,6 +19,7 @@ import { getConfig, watchConfig, saveConfig, DATA_DIR, getCredentials, stopWatch
 import { downloadImage, downloadFile, sendMessage, replyToMessage, extractPermissionError, addReaction, removeReaction, listMessages } from './lib/message.js';
 import { getUserInfo } from './lib/contact.js';
 import { listChatMembers } from './lib/chat.js';
+import { handleOwnerBotAdded, normalizeOwnerBotAddedWebhookEvent } from './lib/owner-bot-added.js';
 import { sendThreadAware } from './lib/reply-send.js';
 import { extractInteractiveText } from './lib/card-text.js';
 import { renderMergeForward, itemsFromResponse } from './lib/merge-forward.js';
@@ -1119,6 +1120,20 @@ function isOwner(userId, openId) {
     || (ownerOpenId !== undefined && ownerOpenId !== null && openId !== undefined && openId !== null && String(ownerOpenId) === String(openId));
 }
 
+// Allowlist a group only when enabled and the configured owner invited this app's bot.
+function handleBotAdded(data) {
+  const added = handleOwnerBotAdded({
+    data,
+    config,
+    enabled: config.message?.autoAllowOwnerInvitedGroups === true,
+    expectedAppId: getCredentials().app_id || config.bot?.app_id || '',
+    isOwner,
+    saveConfig,
+    onConfig: (next) => { config = next; }
+  });
+  if (added) console.log(`[feishu] Owner-invited group ${data.chat_id} added to allowlist (mention mode)`);
+}
+
 // Check DM access — uses dmPolicy + dmAllowFrom
 function isDmAllowed(userId, openId) {
   if (isOwner(userId, openId)) return true;
@@ -1486,7 +1501,8 @@ function startWebSocket(creds) {
         } catch (err) {
           console.error(`[feishu] Error handling message: ${err.message}`);
         }
-      }
+      },
+      'im.chat.member.bot.added_v1': async (data) => handleBotAdded(data)
     })
   });
 }
@@ -1540,7 +1556,9 @@ function startWebhook(creds) {
     res.json({ code: 0 });
 
     // Handle message event asynchronously
-    if (event.header?.event_type === 'im.message.receive_v1') {
+    if (event.header?.event_type === 'im.chat.member.bot.added_v1') {
+      handleBotAdded(normalizeOwnerBotAddedWebhookEvent(event));
+    } else if (event.header?.event_type === 'im.message.receive_v1') {
       // Validate required payload shape
       if (!event.event?.message || !event.event?.sender) {
         console.warn('[feishu] Malformed message event: missing event.message or event.sender');
