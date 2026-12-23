@@ -8,6 +8,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addAutoAt,
   buildMentionContent,
   buildMentionMarkdown,
   buildMentionPostMarkdown,
@@ -22,6 +23,15 @@ import {
 
 // ---------- helpers ----------
 
+const AUTO_AT_MAP = {
+  '春玲': 'ou_chunling',
+  '贺小波': 'ou_bozong',
+  '波总': 'ou_bozong',
+  '杜': 'ou_du',
+  '晨玥': 'ou_du',
+  '杜晨玥': 'ou_du',
+};
+
 const TEST_MAP = {
   '吴优': 'ou_aaa',
   '贺小波': 'ou_bbb',
@@ -29,6 +39,51 @@ const TEST_MAP = {
   '曹栩瑄': 'ou_ccc',
   '吴优你好': 'ou_ddd',    // longer name that shares prefix with 吴优
 };
+
+// ---------- automatic request mentions ----------
+
+describe('addAutoAt', () => {
+  const names = ['春玲', '贺小波', '波总', '杜', '晨玥', '杜晨玥'];
+  const context = { map: AUTO_AT_MAP };
+
+  it('adds @ for direct requests to all three configured people', () => {
+    assert.equal(addAutoAt('请春玲确认一下', names, context), '请@春玲确认一下');
+    assert.equal(addAutoAt('麻烦贺小波看一下', names, context), '麻烦@贺小波看一下');
+    assert.equal(addAutoAt('杜，请帮忙核对', names, context), '@杜，请帮忙核对');
+  });
+
+  it('does not add @ for mentions of past facts, waiting, quoted, code, or linked text', () => {
+    for (const text of ['春玲已经确认', '春玲昨天说了', '等春玲回复后我再处理', '按春玲的要求', '> 请春玲确认', '`请春玲确认`', '[请春玲确认](https://example.com)']) {
+      assert.equal(addAutoAt(text, names, context), text, text);
+    }
+  });
+
+  it('does not duplicate an existing @ through another alias or an at tag', () => {
+    assert.equal(addAutoAt('@波总，麻烦贺小波确认', names, context), '@波总，麻烦贺小波确认');
+    assert.equal(addAutoAt('<at id=ou_du></at> 晨玥，请帮忙', names, context), '<at id=ou_du></at> 晨玥，请帮忙');
+  });
+
+  it('keeps a single-character name from matching the start of another Han name', () => {
+    assert.equal(addAutoAt('杜文双昨天说了', names, context), '杜文双昨天说了');
+    assert.equal(addAutoAt('请杜文双确认', names, context), '请杜文双确认');
+    assert.equal(addAutoAt('杜，请帮忙', names, context), '@杜，请帮忙');
+  });
+
+  it('leaves text unchanged when disabled, unresolved, or in a DM', () => {
+    assert.equal(addAutoAt('请春玲确认', [], context), '请春玲确认');
+    assert.equal(addAutoAt('请春玲确认', ['春玲'], { map: {} }), '请春玲确认');
+    assert.equal(addAutoAt('请春玲确认', ['春玲'], { map: AUTO_AT_MAP, chatType: 'p2p' }), '请春玲确认');
+  });
+
+  it('does not add a second marker in later message chunks', () => {
+    const message = '请春玲确认\n' + '说明'.repeat(1200);
+    const modified = addAutoAt(message, names, context);
+    assert.equal((modified.match(/@春玲/g) || []).length, 1);
+    assert.ok(modified.startsWith('请@春玲确认\n说明'));
+    const chunks = [modified.slice(0, 2000), modified.slice(2000)];
+    assert.equal(chunks.filter(chunk => chunk.includes('@春玲')).length, 1);
+  });
+});
 
 // ---------- buildMentionContent ----------
 

@@ -528,6 +528,8 @@ An endpoint with `|type:` (the `reply via` value, or `<chat_id>|type:p2p` /
   error to stderr and exits 1 with empty stdout; nothing is guessed. Wrong
   argument count or an unmappable endpoint also exits 1 with empty stdout.
 
+`mention.auto_at_names` is an optional string array of names that may receive a real @ when a group message directly asks them to act; it defaults to `[]` (disabled).
+
 ## Group Context
 
 When responding to @mentions in groups, the bot includes recent message context
