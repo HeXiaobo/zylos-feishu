@@ -76,19 +76,22 @@ export function convertAtMentionsForCard(text) {
 /** Build one post paragraph from plain text and native mention nodes. */
 export function buildPostTextParagraph(text) {
   const nodes = [];
-  let offset = 0;
-  for (const match of text.matchAll(AT_TEXT_TAG)) {
-    const [tag, doubleQuoted, singleQuoted, bare] = match;
-    const userId = doubleQuoted ?? singleQuoted ?? bare;
-    if (!userId) continue;
-    if (match.index > offset) {
-      nodes.push({ tag: 'text', text: text.slice(offset, match.index) });
+  for (const [index, segment] of text.split(CODE_SPAN).entries()) {
+    if (index % 2 === 1) {
+      nodes.push({ tag: 'text', text: segment });
+      continue;
     }
-    nodes.push({ tag: 'at', user_id: userId });
-    offset = match.index + tag.length;
-  }
-  if (offset < text.length) {
-    nodes.push({ tag: 'text', text: text.slice(offset) });
+
+    let offset = 0;
+    for (const match of segment.matchAll(new RegExp(AT_TEXT_TAG.source, AT_TEXT_TAG.flags))) {
+      const [tag, doubleQuoted, singleQuoted, bare] = match;
+      const userId = doubleQuoted ?? singleQuoted ?? bare;
+      if (!userId) continue;
+      if (match.index > offset) nodes.push({ tag: 'text', text: segment.slice(offset, match.index) });
+      nodes.push({ tag: 'at', user_id: userId });
+      offset = match.index + tag.length;
+    }
+    if (offset < segment.length) nodes.push({ tag: 'text', text: segment.slice(offset) });
   }
   return nodes;
 }

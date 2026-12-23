@@ -117,6 +117,33 @@ describe('buildMentionContent', () => {
     assert.equal(result.content, '普通消息，没有艾特');
   });
 
+  it('preserves inline and fenced code as text alongside mention nodes', () => {
+    const result = buildMentionContent('@吴优，请执行 `npm test` 后回报\n```js\nconst amount = 42;\n```', { map: { 吴优: 'ou_wu' } });
+    assert.equal(result.msgType, 'post');
+    const nodes = JSON.parse(result.content).zh_cn.content[0];
+    assert.deepEqual(nodes.filter(node => node.tag === 'at'), [{ tag: 'at', user_id: 'ou_wu' }]);
+    assert.ok(nodes.some(node => node.tag === 'text' && node.text.includes('`npm test`')));
+    assert.ok(nodes.some(node => node.tag === 'text' && node.text.includes('const amount = 42;')));
+  });
+
+  it('preserves existing native user_id tags as at nodes', () => {
+    const result = buildMentionContent('<at user_id="ou_bo">波总</at> and @吴优', { map: { 吴优: 'ou_wu' } });
+    assert.equal(result.msgType, 'post');
+    const nodes = JSON.parse(result.content).zh_cn.content[0];
+    assert.deepEqual(nodes.filter(node => node.tag === 'at'), [
+      { tag: 'at', user_id: 'ou_bo' },
+      { tag: 'at', user_id: 'ou_wu' },
+    ]);
+  });
+
+  it('keeps @ and native tag syntax inside code as literal text', () => {
+    const code = '`@吴优 <at user_id="ou_bo">波总</at>`';
+    const result = buildMentionContent(`${code}\n@吴优`, { map: { 吴优: 'ou_wu' } });
+    const nodes = JSON.parse(result.content).zh_cn.content[0];
+    assert.equal(nodes.filter(node => node.tag === 'at').length, 1);
+    assert.ok(nodes.some(node => node.tag === 'text' && node.text === code));
+  });
+
   it('single @mention → returns post type with at element', () => {
     const result = buildMentionContent('你好 @吴优 请看一下');
     assert.equal(result.msgType, 'post');

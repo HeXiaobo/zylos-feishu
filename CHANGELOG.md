@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Optional `mention.auto_at_names` adds a native @ only when a configured name appears at the start of a group-message line (allowing leading whitespace), followed by `，`, `,`, `：` or `:`, or preceded by `请`, `麻烦` or `辛苦`. It skips quoted lines and code blocks, ignores names elsewhere, avoids duplicate @ across aliases, and is empty by default.
 
+### Fixed
+- Preserve code content and existing native @ nodes when converting mentioned messages to post format.
+
 ## [0.5.2] - 2026-12-23
 
 ### Added

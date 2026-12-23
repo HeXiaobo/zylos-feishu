@@ -35,7 +35,7 @@ import fs from 'fs';
 import path from 'path';
 import { getClient } from './client.js';
 import { getConfig, DATA_DIR } from './config.js';
-import { mapOutsideCode } from './at-mention.js';
+import { buildPostTextParagraph, mapOutsideCode } from './at-mention.js';
 
 const CACHE_PATH = path.join(DATA_DIR, 'mention-cache.json');
 
@@ -506,34 +506,20 @@ export function buildMentionContent(text, context = {}) {
   const chatId = context.chatId || null;
   const reported = new Set();
   const pattern = buildMentionPattern(map);
-  if (!pattern) {
-    reportUnresolvedCandidates(text, map, chatId, reported);
-    return { msgType: 'text', content: text };
+  let matched = false;
+  let markedText = text;
+  if (pattern) {
+    markedText = mapOutsideCode(text, segment => segment.replace(pattern, (match, name) => {
+      matched = true;
+      const openId = map[name];
+      noteResolutionOutcome(name, openId, { liveNames, chatId, reported });
+      return openId ? `<at user_id="${openId}">${name}</at>` : match;
+    }));
   }
 
-  const elements = [];
-  let matched = false;
-  mapOutsideCode(text, (segment) => {
-    const matches = [...segment.matchAll(pattern)];
-    if (matches.length === 0) {
-      elements.push({ tag: 'text', text: segment });
-      return segment;
-    }
-    matched = true;
-    let lastIdx = 0;
-    for (const m of matches) {
-      if (m.index > lastIdx) elements.push({ tag: 'text', text: segment.slice(lastIdx, m.index) });
-      const openId = map[m[1]];
-      noteResolutionOutcome(m[1], openId, { liveNames, chatId, reported });
-      elements.push(openId ? { tag: 'at', user_id: openId } : { tag: 'text', text: m[0] });
-      lastIdx = m.index + m[0].length;
-    }
-    if (lastIdx < segment.length) elements.push({ tag: 'text', text: segment.slice(lastIdx) });
-    return segment;
-  });
-
   reportUnresolvedCandidates(text, map, chatId, reported);
-  if (!matched) return { msgType: 'text', content: text };
+  const elements = buildPostTextParagraph(markedText);
+  if (!matched && !elements.some(element => element.tag === 'at')) return { msgType: 'text', content: text };
   const postContent = { zh_cn: { title: '', content: [elements] } };
   return { msgType: 'post', content: JSON.stringify(postContent) };
 }
