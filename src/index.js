@@ -19,7 +19,7 @@ import { getConfig, watchConfig, saveConfig, DATA_DIR, getCredentials, stopWatch
 import { downloadImage, downloadFile, sendMessage, replyToMessage, extractPermissionError, addReaction, removeReaction, listMessages } from './lib/message.js';
 import { getUserInfo } from './lib/contact.js';
 import { listChatMembers } from './lib/chat.js';
-import { handleOwnerBotAdded } from './lib/owner-bot-added.js';
+import { handleOwnerBotAdded, normalizeOwnerBotAddedWebhookEvent } from './lib/owner-bot-added.js';
 import { sendThreadAware } from './lib/reply-send.js';
 import { extractInteractiveText } from './lib/card-text.js';
 import { renderMergeForward, itemsFromResponse } from './lib/merge-forward.js';
@@ -1557,7 +1557,7 @@ function startWebhook(creds) {
 
     // Handle message event asynchronously
     if (event.header?.event_type === 'im.chat.member.bot.added_v1') {
-      handleBotAdded(event.event);
+      handleBotAdded(normalizeOwnerBotAddedWebhookEvent(event));
     } else if (event.header?.event_type === 'im.message.receive_v1') {
       // Validate required payload shape
       if (!event.event?.message || !event.event?.sender) {

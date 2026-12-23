@@ -1,3 +1,8 @@
+/** Keep the application identity from the standard webhook envelope with the event body. */
+export function normalizeOwnerBotAddedWebhookEvent(envelope) {
+  return { ...(envelope?.event || {}), app_id: envelope?.header?.app_id };
+}
+
 /** Apply the owner-invited bot event without mutating config before persistence. */
 export function handleOwnerBotAdded({ data, config, enabled, expectedAppId, isOwner, saveConfig, onConfig }) {
   if (!enabled) return false;
