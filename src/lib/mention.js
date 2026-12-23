@@ -444,6 +444,10 @@ export function addAutoAt(text, names, context = {}) {
       const id = map[match[1]];
       if (targets.has(id)) alreadyAt.add(id);
     }
+    // Text may already carry a native <at user_id="..."> tag.
+    for (const id of targets.keys()) {
+      if (new RegExp(`<at\\b[^>]*${escapeRegex(id)}`).test(segment)) alreadyAt.add(id);
+    }
     return segment;
   });
 

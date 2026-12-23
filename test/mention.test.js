@@ -84,6 +84,11 @@ describe('addAutoAt', () => {
     assert.equal(addAutoAt('@波总，麻烦贺小波确认', names, context), '@波总，麻烦贺小波确认');
   });
 
+  it('does not repeat a person already tagged with a native <at> tag', () => {
+    const text = '<at user_id="ou_chunling">春玲</at> 请看\n春玲，还有一件事';
+    assert.equal(addAutoAt(text, names, context), text);
+  });
+
   it('leaves text unchanged when disabled, unresolved, or in a DM', () => {
     const text = '  春玲，这项请确认';
     assert.equal(addAutoAt(text, [], context), text);
