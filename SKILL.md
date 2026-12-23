@@ -528,7 +528,7 @@ An endpoint with `|type:` (the `reply via` value, or `<chat_id>|type:p2p` /
   error to stderr and exits 1 with empty stdout; nothing is guessed. Wrong
   argument count or an unmappable endpoint also exits 1 with empty stdout.
 
-`mention.auto_at_names` is an optional string array of names that may receive a real @ when a group message directly asks them to act; it defaults to `[]` (disabled).
+`mention.auto_at_names` is an optional string array of names eligible for automatic real @ in group messages. It defaults to `[]` (disabled). The sender checks each line's start, allowing leading whitespace: it adds @ when a configured name is followed immediately by `，`, `,`, `：` or `:`, or when the line starts with `请`, `麻烦` or `辛苦` followed by the name. It ignores names elsewhere in the line, quoted lines and code blocks. A single-character alias is ignored when a Han character follows it. Each configured person gets at most one added @ per message, across aliases; an existing real @ prevents another one.
 
 ## Group Context
 

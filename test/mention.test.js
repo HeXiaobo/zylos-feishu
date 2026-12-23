@@ -46,33 +46,49 @@ describe('addAutoAt', () => {
   const names = ['春玲', '贺小波', '波总', '杜', '晨玥', '杜晨玥'];
   const context = { map: AUTO_AT_MAP };
 
-  it('adds @ for direct requests to all three configured people', () => {
+  it('adds @ only for the two supported line-start request forms', () => {
+    assert.equal(addAutoAt('  春玲，这事请看一下', names, context), '  @春玲，这事请看一下');
+    assert.equal(addAutoAt('晨玥：请核对清单', names, context), '@晨玥：请核对清单');
     assert.equal(addAutoAt('请春玲确认一下', names, context), '请@春玲确认一下');
     assert.equal(addAutoAt('麻烦贺小波看一下', names, context), '麻烦@贺小波看一下');
-    assert.equal(addAutoAt('杜，请帮忙核对', names, context), '@杜，请帮忙核对');
+    assert.equal(addAutoAt('辛苦杜，请帮忙核对', names, context), '辛苦@杜，请帮忙核对');
   });
 
-  it('does not add @ for mentions of past facts, waiting, quoted, code, or linked text', () => {
-    for (const text of ['春玲已经确认', '春玲昨天说了', '等春玲回复后我再处理', '按春玲的要求', '> 请春玲确认', '`请春玲确认`', '[请春玲确认](https://example.com)']) {
-      assert.equal(addAutoAt(text, names, context), text, text);
-    }
+  it('leaves sentence-internal names and other line starts unchanged', () => {
+    for (const text of [
+      '讨论方案时请波总定',
+      '这项不需要春玲确认',
+      '已请春玲确认',
+      '等春玲回复后再处理',
+      '春玲昨天已经确认',
+      '春玲 这事请处理',
+      '> 请春玲确认',
+      '`请春玲确认`',
+      '[请春玲确认](https://example.com)',
+      '杜文双，这事请核对',
+      '请杜文双确认',
+    ]) assert.equal(addAutoAt(text, names, context), text, text);
   });
 
-  it('does not duplicate an existing @ through another alias or an at tag', () => {
+  it('adds mentions for two different people in one message', () => {
+    assert.equal(addAutoAt('春玲，这项请检查\n请杜晨玥核对', names, context), '@春玲，这项请检查\n请@杜晨玥核对');
+  });
+
+  it('adds only one mention when one person appears through multiple aliases', () => {
+    assert.equal(addAutoAt('请波总点头\n请贺小波确认', names, context), '请@波总点头\n请贺小波确认');
+  });
+
+  it('uses the normal mention parser to avoid repeating an existing @', () => {
+    const text = '请@春玲确认。\n春玲，还有一件事';
+    assert.equal(addAutoAt(text, names, context), text);
     assert.equal(addAutoAt('@波总，麻烦贺小波确认', names, context), '@波总，麻烦贺小波确认');
-    assert.equal(addAutoAt('<at id=ou_du></at> 晨玥，请帮忙', names, context), '<at id=ou_du></at> 晨玥，请帮忙');
-  });
-
-  it('keeps a single-character name from matching the start of another Han name', () => {
-    assert.equal(addAutoAt('杜文双昨天说了', names, context), '杜文双昨天说了');
-    assert.equal(addAutoAt('请杜文双确认', names, context), '请杜文双确认');
-    assert.equal(addAutoAt('杜，请帮忙', names, context), '@杜，请帮忙');
   });
 
   it('leaves text unchanged when disabled, unresolved, or in a DM', () => {
-    assert.equal(addAutoAt('请春玲确认', [], context), '请春玲确认');
-    assert.equal(addAutoAt('请春玲确认', ['春玲'], { map: {} }), '请春玲确认');
-    assert.equal(addAutoAt('请春玲确认', ['春玲'], { map: AUTO_AT_MAP, chatType: 'p2p' }), '请春玲确认');
+    const text = '  春玲，这项请确认';
+    assert.equal(addAutoAt(text, [], context), text);
+    assert.equal(addAutoAt(text, ['春玲'], { map: {} }), text);
+    assert.equal(addAutoAt(text, names, { map: AUTO_AT_MAP, chatType: 'p2p' }), text);
   });
 
   it('does not add a second marker in later message chunks', () => {

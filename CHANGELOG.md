@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Optional `mention.auto_at_names` automatically adds a native @ when a configured group member is directly asked to act. Empty by default.
+- Optional `mention.auto_at_names` adds a native @ only when a configured name appears at the start of a group-message line (allowing leading whitespace), followed by `，`, `,`, `：` or `:`, or preceded by `请`, `麻烦` or `辛苦`. It skips quoted lines and code blocks, ignores names elsewhere, avoids duplicate @ across aliases, and is empty by default.
 
 ## [0.5.2] - 2026-12-23
 

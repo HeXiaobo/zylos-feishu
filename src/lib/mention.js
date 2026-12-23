@@ -415,12 +415,69 @@ export function initMention() {
  * Build a regex pattern from a mention map's keys.
  * Names sorted by length (longest first) to avoid partial matches.
  */
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function buildMentionPattern(map) {
   const names = Object.keys(map);
   if (names.length === 0) return null;
   const sorted = names.sort((a, b) => b.length - a.length);
-  const escaped = sorted.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const escaped = sorted.map(escapeRegex);
   return new RegExp(`@(${escaped.join('|')})`, 'g');
+}
+
+/** Add native mention markers for configured people named at a request line's start. */
+export function addAutoAt(text, names, context = {}) {
+  if (!Array.isArray(names) || !names.length || typeof text !== 'string' || context.chatType === 'p2p') return text;
+  const map = context.map !== undefined ? context.map : mentionMap;
+  const targets = new Map();
+  for (const name of names) {
+    if (typeof name === 'string' && name && map[name]) targets.set(map[name], true);
+  }
+  if (!targets.size) return text;
+
+  const alreadyAt = new Set();
+  const existingPattern = buildMentionPattern(map);
+  mapOutsideCode(text, segment => {
+    for (const match of segment.matchAll(existingPattern)) {
+      const id = map[match[1]];
+      if (targets.has(id)) alreadyAt.add(id);
+    }
+    return segment;
+  });
+
+  const aliasesById = [...targets.keys()].map(id => [id, Object.keys(map)
+    .filter(name => map[name] === id)
+    .sort((a, b) => b.length - a.length)]);
+  const added = new Set(alreadyAt);
+  let inFence = false;
+  const result = text.split(/(?<=\n)/).map(line => {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence || /^\s*>/.test(line)) return line;
+    const safe = line.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`]*`/g, value => ' '.repeat(value.length))
+      .replace(/!?\[[^\]]*\]\([^)]*\)/g, value => ' '.repeat(value.length));
+    for (const [id, aliases] of aliasesById) {
+      if (added.has(id)) continue;
+      for (const name of aliases) {
+        const escaped = escapeRegex(name);
+        const boundary = name.length === 1 && /^\p{Script=Han}$/u.test(name) ? '(?!\\p{Script=Han})' : '';
+        const request = new RegExp(`^(\\s*)(?:请|麻烦|辛苦)\\s*(${escaped})${boundary}`, 'u');
+        const direct = new RegExp(`^(\\s*)(${escaped})${boundary}(?=[，,:：])`, 'u');
+        const match = safe.match(request) || safe.match(direct);
+        if (match) {
+          const nameIndex = match[0].lastIndexOf(name);
+          added.add(id);
+          return line.slice(0, nameIndex) + '@' + line.slice(nameIndex);
+        }
+      }
+    }
+    return line;
+  });
+  return result.join('');
 }
 
 /**
@@ -439,71 +496,6 @@ function buildMentionPattern(map) {
  * - No mentions: { msgType: 'text', content: originalText }
  * - With mentions: { msgType: 'post', content: JSON.stringify(postContent) }
  */
-/** Add a native mention marker for a configured person who is asked to act. */
-export function addAutoAt(text, names, context = {}) {
-  if (!Array.isArray(names) || !names.length || typeof text !== 'string' || context.chatType === 'p2p') return text;
-  const map = context.map !== undefined ? context.map : mentionMap;
-  const targets = new Map();
-  for (const name of names) {
-    if (typeof name === 'string' && name && map[name]) {
-      if (!targets.has(map[name])) targets.set(map[name], []);
-      targets.get(map[name]).push(name);
-    }
-  }
-  if (!targets.size) return text;
-
-  const aliasesById = new Map();
-  for (const [name, id] of Object.entries(map)) {
-    if (id && targets.has(id)) aliasesById.set(id, [...(aliasesById.get(id) || []), name]);
-  }
-  const alreadyAt = new Set();
-  const namesPattern = Object.keys(map).sort((a, b) => b.length - a.length).map(escapeRegex).join('|');
-  if (namesPattern) {
-    for (const match of text.matchAll(new RegExp(`@(${namesPattern})(?=$|[^\\p{L}])`, 'gu'))) {
-      if (map[match[1]]) alreadyAt.add(map[match[1]]);
-    }
-  }
-  for (const match of text.matchAll(/<at\b[^>]*?\b(?:id|user_id)=["']?([^\s"'>]+)/gi)) alreadyAt.add(match[1]);
-
-  const lines = text.split(/(?<=\n)/);
-  let offset = 0;
-  let inFence = false;
-  for (const line of lines) {
-    const fence = line.match(/^\s*(```|~~~)/)?.[1];
-    if (fence) {
-      inFence = !inFence;
-      offset += line.length;
-      continue;
-    }
-    if (!inFence && !/^\s*>/.test(line)) {
-      const safe = line.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`]*`/g, m => ' '.repeat(m.length))
-        .replace(/!?\[[^\]]*\]\([^)]*\)/g, m => ' '.repeat(m.length));
-      for (const [id, aliases] of aliasesById) {
-        if (alreadyAt.has(id)) continue;
-        for (const name of aliases.sort((a, b) => b.length - a.length)) {
-          const escaped = escapeRegex(name);
-          const boundary = name.length === 1 && /^\p{Script=Han}$/u.test(name) ? '(?!\\p{Script=Han})' : '';
-          const patterns = [
-            new RegExp(`(?:请|麻烦|需要)\\s*(${escaped})${boundary}(?=$|[^\\u3400-\\u9fff]|确认|处理|查看|看|回复|帮忙|核对|跟进|安排|通知|联系|发|做)`),
-            new RegExp(`(${escaped})${boundary}[，,:：]\\s*(?:请|麻烦|帮忙|你)`),
-            new RegExp(`(${escaped})${boundary}\\s+(?:请|麻烦|帮忙|你)(?=\\s|[，,:：])`),
-          ];
-          for (const pattern of patterns) {
-            const match = pattern.exec(safe);
-            if (match) return text.slice(0, offset + match.index + match[0].indexOf(name)) + '@' + name + text.slice(offset + match.index + match[0].indexOf(name) + name.length);
-          }
-        }
-      }
-    }
-    offset += line.length;
-  }
-  return text;
-}
-
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 export function buildMentionContent(text, context = {}) {
   const map = context.map !== undefined ? context.map : mentionMap; // snapshot to avoid race with async sync
   const liveNames = context.liveNames || null;
