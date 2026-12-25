@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { sessionGroupFromEndpoint } from './session-group.js';
+import { parseEndpoint } from './endpoint.js';
 
 export const TRY_LATER = "Sorry, I couldn't take this message right now. Please try again later.";
 export const C4_RECEIVE_TIMEOUT_MS = 35000;
@@ -141,7 +142,9 @@ export function sendToC4(source, endpoint, content, onReject, onSuccess,
     const supportsSessionGroup = c4ReceiveSupportsOption('--session-group');
     const supportsNoReply = c4ReceiveSupportsOption('--no-reply');
     if (noReply && !supportsNoReply) {
-      console.warn('[feishu] Core does not support --no-reply; passive message not delivered');
+      let parsed = {};
+      try { parsed = parseEndpoint(endpoint); } catch {}
+      console.error(`[feishu] Core does not support --no-reply; passive message not delivered [chat=${parsed.chatId || 'unknown'} message=${parsed.msg || 'unknown'}]`);
       done('no_reply_unsupported');
       return false;
     }

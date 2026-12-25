@@ -72,6 +72,8 @@ zylos uninstall feishu
 | 管理员在任意群 @机器人 | 始终回复 |
 | 未知用户 | 忽略 |
 
+配置 `watchMentions` 或只读群后，Core 的 `c4-receive` 必须支持 `--no-reply`；旧版 Core 会记录错误并跳过被动投递。
+
 ## 文档
 
 - [SKILL.md](./SKILL.md) — 组件规格说明

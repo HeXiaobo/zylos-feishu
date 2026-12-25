@@ -18,7 +18,7 @@ import * as Lark from '@larksuiteoapi/node-sdk';
 import { getConfig, watchConfig, saveConfig, DATA_DIR, getCredentials, stopWatching, MISSING_CREDENTIALS_MESSAGE } from './lib/config.js';
 import { downloadImage, downloadFile, sendMessage, replyToMessage, extractPermissionError, addReaction, removeReaction, listMessages } from './lib/message.js';
 import { getUserInfo } from './lib/contact.js';
-import { listChatMembers } from './lib/chat.js';
+import { listChatMembers, getChatInfo } from './lib/chat.js';
 import { handleOwnerBotAdded, normalizeOwnerBotAddedWebhookEvent } from './lib/owner-bot-added.js';
 import { sendThreadAware } from './lib/reply-send.js';
 import { extractInteractiveText } from './lib/card-text.js';
@@ -33,7 +33,7 @@ installConsoleRedaction();
 import { recordChatType } from './lib/session-group.js';
 import { getBotInfo } from './lib/client.js';
 import { createBotIdentity, isBotMentioned, botIdentityConfigUpdate } from './lib/bot-identity.js';
-import { matchWatchMentions, isReadOnlyGroup, watchMentionInstruction } from './lib/watch-mentions.js';
+import { matchWatchMentions, isReadOnlyGroup, resolveWatchMentionRouting, formatPassiveSourceLine } from './lib/watch-mentions.js';
 
 // WSClient instance for graceful shutdown (websocket mode only)
 let wsClient = null;
@@ -923,7 +923,7 @@ function formatMessage(
   text,
   contextMessages = [],
   mediaPath = null,
-  { quotedContent, threadContext, threadRootId, groupName, smartHint, passiveHint } = {}
+  { quotedContent, threadContext, threadRootId, groupName, smartHint, passiveHint, passiveSource, messageId } = {}
 ) {
   const prefix = chatType === 'p2p'
     ? '[Feishu DM]'
@@ -956,7 +956,8 @@ function formatMessage(
     parts.push(`<replying-to>\n[${sender}]: ${quoted}\n</replying-to>\n\n`);
   }
 
-  if (passiveHint) parts.push(`${escapeXml(passiveHint)}\n\n`);
+  if (passiveHint) parts.push(`${passiveHint}\n`);
+  if (passiveSource) parts.push(`${formatPassiveSourceLine(groupName, messageId)}\n\n`);
 
   if (smartHint) {
     parts.push(`<smart-mode>
@@ -1330,7 +1331,9 @@ async function handleMessage(data) {
     const mentioned = isBotMentioned(mentions, botIdentity.openId);
     const watched = matchWatchMentions(mentions, config.watchMentions, { open_id: senderOpenId, union_id: sender.sender_id?.union_id });
     const readOnly = isReadOnlyGroup(config, chatId);
-    const passive = readOnly || (!mentioned && watched.length > 0);
+    const smart = isSmartGroup(chatId);
+    const routing = resolveWatchMentionRouting({ botMentioned: mentioned, watchMentioned: watched.length > 0, readOnly, smart });
+    const passive = routing.passive;
     const watchOnly = !mentioned && watched.length > 0;
     const senderIsOwner = isOwner(senderUserId, senderOpenId);
     const groupPolicy = config.groupPolicy || 'allowlist';
@@ -1342,7 +1345,6 @@ async function handleMessage(data) {
       return;
     }
     const allowedGroup = isGroupAllowed(chatId);
-    const smart = isSmartGroup(chatId);
     const smartNoMention = smart && !mentioned;
 
     if (!allowedGroup && !(senderIsOwner && mentioned) && !passive) {
@@ -1421,11 +1423,28 @@ async function handleMessage(data) {
         .catch(e => console.error('[feishu] reject reply failed:', e.message))
     });
 
+    let deliveryGroupName = getGroupName(chatId);
+    if (passive && deliveryGroupName === String(chatId)) {
+      let lookupTimer;
+      try {
+        const chatInfo = await Promise.race([
+          getChatInfo(chatId),
+          new Promise(resolve => { lookupTimer = setTimeout(() => resolve(null), 1500); })
+        ]);
+        if (chatInfo?.success && chatInfo.chat?.name) deliveryGroupName = chatInfo.chat.name;
+      } catch (err) {
+        console.warn(`[feishu] Passive group-name lookup failed for ${chatId}: ${err.message}`);
+      } finally {
+        clearTimeout(lookupTimer);
+      }
+    }
+    const passiveHint = routing.hint || null;
+
     // Handle images (lazy download: only for messages being sent to C4)
     if (imageKeys.length > 0) {
       if (smartNoMention) {
-        const msg = formatMessage('group', senderName, cleanLogText || '[image]', contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true, passiveHint: passive ? watchMentionInstruction() : null });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
+        const msg = formatMessage('group', senderName, cleanLogText || '[image]', contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: deliveryGroupName, smartHint: smartNoMention && !passive, passiveHint, passiveSource: passive, messageId });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, routing.noReply);
         return;
       }
 
@@ -1440,8 +1459,8 @@ async function handleMessage(data) {
       }
       if (mediaPaths.length > 0) {
         const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
-        const msg = formatMessage('group', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, contextMessages, mediaPaths[0], { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), passiveHint: passive ? watchMentionInstruction({ doubleMention: mentioned && watched.length > 0 }) : (mentioned && watched.length > 0 ? watchMentionInstruction({ doubleMention: true }) : null) });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
+        const msg = formatMessage('group', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, contextMessages, mediaPaths[0], { quotedContent, threadContext, threadRootId, groupName: deliveryGroupName, smartHint: smartNoMention && !passive, passiveHint, passiveSource: passive, messageId });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, routing.noReply);
       } else {
         removeTypingIndicator(messageId);
         if (!passive) sendThreadAwareMessage(chatId, 'Image download failed. Please resend the image.', { chatType, rootId, parentId, messageId, threadId })
@@ -1452,8 +1471,8 @@ async function handleMessage(data) {
 
     if (fileKey) {
       if (smartNoMention) {
-        const msg = formatMessage('group', senderName, cleanLogText || `[file: ${fileName}]`, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true, passiveHint: passive ? watchMentionInstruction() : null });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
+        const msg = formatMessage('group', senderName, cleanLogText || `[file: ${fileName}]`, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: deliveryGroupName, smartHint: smartNoMention && !passive, passiveHint, passiveSource: passive, messageId });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, routing.noReply);
         return;
       }
 
@@ -1466,8 +1485,8 @@ async function handleMessage(data) {
       }
       const result = localPath ? await downloadFile(messageId, fileKey, localPath) : { success: false };
       if (result.success && localPath) {
-        const msg = formatMessage('group', senderName, `[file: ${fileName}]${cleanText ? ' ' + cleanText : ''}`, contextMessages, localPath, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), passiveHint: passive ? watchMentionInstruction({ doubleMention: mentioned && watched.length > 0 }) : (mentioned && watched.length > 0 ? watchMentionInstruction({ doubleMention: true }) : null) });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
+        const msg = formatMessage('group', senderName, `[file: ${fileName}]${cleanText ? ' ' + cleanText : ''}`, contextMessages, localPath, { quotedContent, threadContext, threadRootId, groupName: deliveryGroupName, smartHint: smartNoMention && !passive, passiveHint, passiveSource: passive, messageId });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, routing.noReply);
       } else {
         removeTypingIndicator(messageId);
         if (!passive) sendThreadAwareMessage(chatId, 'File download failed. Please resend the file.', { chatType, rootId, parentId, messageId, threadId })
@@ -1476,9 +1495,8 @@ async function handleMessage(data) {
       return;
     }
 
-    const passiveHint = passive ? watchMentionInstruction({ doubleMention: mentioned && watched.length > 0 }) : (mentioned && watched.length > 0 ? watchMentionInstruction({ doubleMention: true }) : null);
-    const msg = formatMessage('group', senderName, cleanText || text, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: smartNoMention, passiveHint });
-    sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
+    const msg = formatMessage('group', senderName, cleanText || text, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: deliveryGroupName, smartHint: smartNoMention && !passive, passiveHint, passiveSource: passive, messageId });
+    sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, routing.noReply);
   }
 }
 

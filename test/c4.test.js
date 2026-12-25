@@ -202,11 +202,22 @@ describe('rejection classification', () => {
 });
 
 describe('sendToC4 rejection and retry handling', () => {
-  test('passive delivery with an old Core logs outcome and does not call Core or reply', async () => {
-    const result = await send(TOPIC_EP, { noReply: true });
+  test('passive delivery with an old Core logs chat and message IDs and does not call Core or reply', async () => {
+    const originalError = console.error;
+    const errors = [];
+    console.error = (...args) => errors.push(args.join(' '));
+    let result;
+    try {
+      result = await send(TOPIC_EP, { noReply: true });
+    } finally {
+      console.error = originalError;
+    }
     assert.equal(result.outcome, 'no_reply_unsupported');
     assert.equal(result.execCalls.length, 0);
     assert.equal(result.replies.length, 0);
+    assert.match(errors.join('\n'), /Core does not support --no-reply/);
+    assert.match(errors.join('\n'), /chat=oc_fedcba9876543210fedcba9876543210/);
+    assert.match(errors.join('\n'), /message=om_m/);
   });
   test('new Core: sends the topic group, runs process.execPath with the 35s timeout', async () => {
     writeOptions(SG);

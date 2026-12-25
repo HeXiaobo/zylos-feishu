@@ -75,7 +75,7 @@ if (!attachments.length && message.trim() === '[SKIP]') {
 
 // Check if component is enabled
 const config = getConfig();
-if (parsedEndpoint.type === 'group' && isReadOnlyGroup(config, parsedEndpoint.chatId)) {
+if (isReadOnlyGroup(config, parsedEndpoint.chatId)) {
   console.error('Error: outbound delivery to a read-only group is blocked');
   process.exit(1);
 }
