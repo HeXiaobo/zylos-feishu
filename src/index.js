@@ -1493,8 +1493,8 @@ async function handleMessage(data) {
       }
       if (mediaPaths.length > 0 || passive) {
         const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
-        const attachmentNote = failedImageCount > 0 ? ' 附件没下到。' : '';
-        const bodyText = cleanText || cleanLogText;
+        const attachmentNote = passive && failedImageCount > 0 ? ' 附件没下到。' : '';
+        const bodyText = passive ? (cleanText || cleanLogText) : cleanText;
         const body = `${mediaLabel}${bodyText ? ' ' + bodyText : ''}${attachmentNote}`;
         const msg = formatMessage('group', senderName, body, contextMessages, mediaPaths[0] || null, { quotedContent, threadContext, threadRootId, groupName: deliveryGroupName, smartHint: smartNoMention && !passive, passiveHint, passiveSource: passive, messageId });
         sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, routing.noReply);

@@ -298,3 +298,17 @@ test('read-only access denial stays silent; authorized bot mention remains passi
     assert.equal(groupWrites(runtime).length, 0);
   });
 });
+
+test('non-passive partial image failure keeps the baseline body', async () => {
+  const config = groupConfig();
+  config.watchMentions = [];
+  const runtime = createRuntime(config, { imageResults: [{ success: true }, { success: false }] });
+  await runtime.handle(message('om_fake_nonpassive_partial', {
+    type: 'post',
+    mentioned: [BOT],
+    content: { content: [[{ tag: 'img', image_key: 'img_fake_1' }, { tag: 'img', image_key: 'img_fake_2' }]] }
+  }));
+  assert.equal(coreCalls(runtime).length, 1);
+  assert.equal(coreCalls(runtime)[0].noReply, false);
+  assert.doesNotMatch(coreCalls(runtime)[0].content, /附件没下到/);
+});
