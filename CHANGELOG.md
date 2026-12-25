@@ -5,9 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
 ## [0.5.4] - 2026-12-25
+
+### Added
+- Optional `watchMentions` delivers group messages that mention a configured person even when the bot is not mentioned. The bot does not reply in the group and is told to remind that person privately. Empty by default (#147).
+- Optional `readOnlyGroups` and `groups.<chat_id>.readOnly` keep the bot from replying in the listed groups; group sends to them are refused. Off by default (#147).
+
+## [0.5.3] - 2026-12-23
 
 ### Added
 - Optional `mention.auto_at_names` adds a native @ only when a configured name appears at the start of a group-message line (allowing leading whitespace), followed by `，`, `,`, `：` or `:`, or preceded by `请`, `麻烦` or `辛苦`. It skips quoted lines and code blocks, ignores names elsewhere, avoids duplicate @ across aliases, and is empty by default.
