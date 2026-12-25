@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { sessionGroupFromEndpoint } from './session-group.js';
+import { parseEndpoint } from './endpoint.js';
 
 export const TRY_LATER = "Sorry, I couldn't take this message right now. Please try again later.";
 export const C4_RECEIVE_TIMEOUT_MS = 35000;
@@ -57,11 +58,14 @@ export function c4ReceiveSupportsOption(name) {
  * @returns {string[]}
  */
 export function buildC4ReceiveArgs({ source, endpoint, content, sessionGroup,
-  supportsSessionGroup = c4ReceiveSupportsOption('--session-group') }) {
+  noReply = false,
+  supportsSessionGroup = c4ReceiveSupportsOption('--session-group'),
+  supportsNoReply = c4ReceiveSupportsOption('--no-reply') }) {
   const args = ['--channel', source, '--endpoint', endpoint, '--json', '--content', content];
   if (sessionGroup != null && sessionGroup !== '' && supportsSessionGroup) {
     args.push('--session-group', sessionGroup);
   }
+  if (noReply && supportsNoReply) args.push('--no-reply');
   return args;
 }
 
@@ -123,7 +127,7 @@ function neverStarted(error) {
  * @param {function} [opts.execFileImpl] - Test hook: replaces child_process.execFile
  */
 export function sendToC4(source, endpoint, content, onReject, onSuccess,
-  { retryDelayMs = 2000, timeoutMs = C4_RECEIVE_TIMEOUT_MS, env, onDone, execFileImpl = execFile } = {}) {
+  { retryDelayMs = 2000, timeoutMs = C4_RECEIVE_TIMEOUT_MS, env, onDone, execFileImpl = execFile, noReply = false } = {}) {
   const done = outcome => { if (onDone) onDone(outcome); };
   if (!content) {
     console.error('[feishu] sendToC4 called with empty content');
@@ -136,6 +140,14 @@ export function sendToC4(source, endpoint, content, onReject, onSuccess,
   let sessionGroup;
   const run = cb => {
     const supportsSessionGroup = c4ReceiveSupportsOption('--session-group');
+    const supportsNoReply = c4ReceiveSupportsOption('--no-reply');
+    if (noReply && !supportsNoReply) {
+      let parsed = {};
+      try { parsed = parseEndpoint(endpoint); } catch {}
+      console.error(`[feishu] Core does not support --no-reply; passive message not delivered [chat=${parsed.chatId || 'unknown'} message=${parsed.msg || 'unknown'}]`);
+      done('no_reply_unsupported');
+      return false;
+    }
     if (supportsSessionGroup && sessionGroup === undefined) {
       try {
         sessionGroup = sessionGroupFromEndpoint(endpoint);
@@ -148,7 +160,7 @@ export function sendToC4(source, endpoint, content, onReject, onSuccess,
       }
     }
     execFileImpl(process.execPath,
-      [getC4ReceivePath(), ...buildC4ReceiveArgs({ source, endpoint, content, sessionGroup, supportsSessionGroup })],
+      [getC4ReceivePath(), ...buildC4ReceiveArgs({ source, endpoint, content, sessionGroup, noReply, supportsSessionGroup, supportsNoReply })],
       { encoding: 'utf8', timeout: timeoutMs, ...(env && { env }) }, cb);
     return true;
   };
@@ -219,6 +231,6 @@ export function createRejectReply({ removeTyping, onStored, deliver }) {
       if (onStored) onStored();
       return;
     }
-    deliver(notice);
+    if (deliver) deliver(notice);
   };
 }

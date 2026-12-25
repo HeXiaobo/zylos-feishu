@@ -307,8 +307,8 @@ describe('src/index.js wiring (source checks)', () => {
     const marker = groupBranch.indexOf('const markCursorDelivered = createCursorMarker(');
     assert.ok(ctx >= 0 && marker > ctx);
     const sends = groupBranch.match(/sendToC4\([^\n]*\);/g);
-    assert.equal(sends.length, 5);
-    for (const s of sends) assert.equal(s, "sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);");
+    assert.equal(sends.length, 6);
+    for (const s of sends) assert.match(s, /^sendToC4\('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, routing\.noReply\);$/);
     assert.match(groupBranch, /onStored: markCursorDelivered,/);
   });
 

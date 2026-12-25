@@ -18,6 +18,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { getConfig, DATA_DIR } from '../src/lib/config.js';
+import { isReadOnlyGroup } from '../src/lib/watch-mentions.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
 import { shouldUseCard } from '../src/lib/card-mode.js';
 import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-mention.js';
@@ -74,6 +75,10 @@ if (!attachments.length && message.trim() === '[SKIP]') {
 
 // Check if component is enabled
 const config = getConfig();
+if (isReadOnlyGroup(config, parsedEndpoint.chatId)) {
+  console.error('Error: outbound delivery to a read-only group is blocked');
+  process.exit(1);
+}
 if (!config.enabled) {
   console.error('Error: feishu is disabled in config');
   process.exit(1);
