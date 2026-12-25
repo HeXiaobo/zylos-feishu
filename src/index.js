@@ -33,6 +33,7 @@ installConsoleRedaction();
 import { recordChatType } from './lib/session-group.js';
 import { getBotInfo } from './lib/client.js';
 import { createBotIdentity, isBotMentioned, botIdentityConfigUpdate } from './lib/bot-identity.js';
+import { matchWatchMentions, isReadOnlyGroup, watchMentionInstruction } from './lib/watch-mentions.js';
 
 // WSClient instance for graceful shutdown (websocket mode only)
 let wsClient = null;
@@ -760,9 +761,9 @@ function resolveMentions(text, mentions, { stripBot = false, botOpenId: botId } 
  * Send a message to the agent via C4 (src/lib/c4.js). c4-receive gets
  * FEISHU_INTERNAL_SECRET in its environment, as before.
  */
-function sendToC4(source, endpoint, content, onReject, onSuccess = null) {
+function sendToC4(source, endpoint, content, onReject, onSuccess = null, noReply = false) {
   sendToC4Core(source, endpoint, content, onReject, onSuccess,
-    { env: { ...process.env, FEISHU_INTERNAL_SECRET: INTERNAL_SECRET } });
+    { env: { ...process.env, FEISHU_INTERNAL_SECRET: INTERNAL_SECRET }, noReply });
 }
 
 // Params shared by every `im.message.get` call.
@@ -922,7 +923,7 @@ function formatMessage(
   text,
   contextMessages = [],
   mediaPath = null,
-  { quotedContent, threadContext, threadRootId, groupName, smartHint } = {}
+  { quotedContent, threadContext, threadRootId, groupName, smartHint, passiveHint } = {}
 ) {
   const prefix = chatType === 'p2p'
     ? '[Feishu DM]'
@@ -954,6 +955,8 @@ function formatMessage(
     const quoted = escapeXml(quotedContent.text || '');
     parts.push(`<replying-to>\n[${sender}]: ${quoted}\n</replying-to>\n\n`);
   }
+
+  if (passiveHint) parts.push(`${escapeXml(passiveHint)}\n\n`);
 
   if (smartHint) {
     parts.push(`<smart-mode>
@@ -1325,9 +1328,13 @@ async function handleMessage(data) {
   // Group chat handling
   if (chatType === 'group') {
     const mentioned = isBotMentioned(mentions, botIdentity.openId);
+    const watched = matchWatchMentions(mentions, config.watchMentions, { open_id: senderOpenId, union_id: sender.sender_id?.union_id });
+    const readOnly = isReadOnlyGroup(config, chatId);
+    const passive = readOnly || (!mentioned && watched.length > 0);
+    const watchOnly = !mentioned && watched.length > 0;
     const senderIsOwner = isOwner(senderUserId, senderOpenId);
     const groupPolicy = config.groupPolicy || 'allowlist';
-    if (groupPolicy === 'disabled') {
+    if (groupPolicy === 'disabled' && !passive) {
       if (mentioned) {
         replyToMessage(messageId, "Sorry, group chat is currently disabled.").catch(() => {});
       }
@@ -1338,7 +1345,7 @@ async function handleMessage(data) {
     const smart = isSmartGroup(chatId);
     const smartNoMention = smart && !mentioned;
 
-    if (!allowedGroup && !(senderIsOwner && mentioned)) {
+    if (!allowedGroup && !(senderIsOwner && mentioned) && !passive) {
       if (mentioned) {
         console.log(`[feishu] Group ${chatId} not allowed by policy, rejecting`);
         replyToMessage(messageId, "Sorry, I'm not available in this group.").catch(() => {});
@@ -1348,7 +1355,7 @@ async function handleMessage(data) {
       return;
     }
 
-    if (!isSenderAllowedInGroup(chatId, senderUserId, senderOpenId) && !senderIsOwner) {
+    if (!isSenderAllowedInGroup(chatId, senderUserId, senderOpenId) && !senderIsOwner && !passive) {
       if (mentioned) {
         console.log(`[feishu] Sender ${senderUserId} not in group ${chatId} allowFrom, rejecting`);
         replyToMessage(messageId, "Sorry, you don't have permission to interact with me in this group.").catch(() => {});
@@ -1363,7 +1370,7 @@ async function handleMessage(data) {
       logText = text;
     }
 
-    if (!smart && !mentioned) {
+    if (!smart && !mentioned && !watchOnly) {
       if (allowedGroup) {
         await logMessage(chatType, chatId, senderUserId, senderOpenId, logText, messageId, data._timestamp || null, mentions, threadId);
       }
@@ -1385,8 +1392,8 @@ async function handleMessage(data) {
     // message as context.
     const markCursorDelivered = createCursorMarker(() => updateCursor(chatId, messageId));
 
-    // Smart mode without @mention may skip reply entirely ([SKIP]), so do not show typing.
-    if (!smartNoMention) {
+    // Passive deliveries never expose a typing indicator in the source group.
+    if (!smartNoMention && !passive) {
       addTypingIndicator(messageId);
     }
 
@@ -1410,15 +1417,15 @@ async function handleMessage(data) {
     const groupRejectReply = createRejectReply({
       removeTyping: () => removeTypingIndicator(messageId),
       onStored: markCursorDelivered,
-      deliver: (errMsg) => sendThreadAwareMessage(chatId, errMsg, { chatType, rootId, parentId, messageId, threadId })
+      deliver: passive ? null : (errMsg) => sendThreadAwareMessage(chatId, errMsg, { chatType, rootId, parentId, messageId, threadId })
         .catch(e => console.error('[feishu] reject reply failed:', e.message))
     });
 
     // Handle images (lazy download: only for messages being sent to C4)
     if (imageKeys.length > 0) {
       if (smartNoMention) {
-        const msg = formatMessage('group', senderName, cleanLogText || '[image]', contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);
+        const msg = formatMessage('group', senderName, cleanLogText || '[image]', contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true, passiveHint: passive ? watchMentionInstruction() : null });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
         return;
       }
 
@@ -1433,11 +1440,11 @@ async function handleMessage(data) {
       }
       if (mediaPaths.length > 0) {
         const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
-        const msg = formatMessage('group', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, contextMessages, mediaPaths[0], { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId) });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);
+        const msg = formatMessage('group', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, contextMessages, mediaPaths[0], { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), passiveHint: passive ? watchMentionInstruction({ doubleMention: mentioned && watched.length > 0 }) : (mentioned && watched.length > 0 ? watchMentionInstruction({ doubleMention: true }) : null) });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
       } else {
         removeTypingIndicator(messageId);
-        sendThreadAwareMessage(chatId, 'Image download failed. Please resend the image.', { chatType, rootId, parentId, messageId, threadId })
+        if (!passive) sendThreadAwareMessage(chatId, 'Image download failed. Please resend the image.', { chatType, rootId, parentId, messageId, threadId })
           .catch(e => console.error('[feishu] image error reply failed:', e.message));
       }
       return;
@@ -1445,8 +1452,8 @@ async function handleMessage(data) {
 
     if (fileKey) {
       if (smartNoMention) {
-        const msg = formatMessage('group', senderName, cleanLogText || `[file: ${fileName}]`, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);
+        const msg = formatMessage('group', senderName, cleanLogText || `[file: ${fileName}]`, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true, passiveHint: passive ? watchMentionInstruction() : null });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
         return;
       }
 
@@ -1459,18 +1466,19 @@ async function handleMessage(data) {
       }
       const result = localPath ? await downloadFile(messageId, fileKey, localPath) : { success: false };
       if (result.success && localPath) {
-        const msg = formatMessage('group', senderName, `[file: ${fileName}]${cleanText ? ' ' + cleanText : ''}`, contextMessages, localPath, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId) });
-        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);
+        const msg = formatMessage('group', senderName, `[file: ${fileName}]${cleanText ? ' ' + cleanText : ''}`, contextMessages, localPath, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), passiveHint: passive ? watchMentionInstruction({ doubleMention: mentioned && watched.length > 0 }) : (mentioned && watched.length > 0 ? watchMentionInstruction({ doubleMention: true }) : null) });
+        sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
       } else {
         removeTypingIndicator(messageId);
-        sendThreadAwareMessage(chatId, 'File download failed. Please resend the file.', { chatType, rootId, parentId, messageId, threadId })
+        if (!passive) sendThreadAwareMessage(chatId, 'File download failed. Please resend the file.', { chatType, rootId, parentId, messageId, threadId })
           .catch(e => console.error('[feishu] file error reply failed:', e.message));
       }
       return;
     }
 
-    const msg = formatMessage('group', senderName, cleanText || text, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: smartNoMention });
-    sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);
+    const passiveHint = passive ? watchMentionInstruction({ doubleMention: mentioned && watched.length > 0 }) : (mentioned && watched.length > 0 ? watchMentionInstruction({ doubleMention: true }) : null);
+    const msg = formatMessage('group', senderName, cleanText || text, contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: smartNoMention, passiveHint });
+    sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered, passive);
   }
 }
 

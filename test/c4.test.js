@@ -81,7 +81,7 @@ const reject = (code, persisted) => {
  * spawnFailures: how many attempts run a missing executable instead (a real
  * spawn failure, so c4-receive never starts); onSpawnFail runs on each.
  */
-function send(endpoint = TOPIC_EP, { spawnFailures = 0, onSpawnFail, timeoutMs, env } = {}) {
+function send(endpoint = TOPIC_EP, { spawnFailures = 0, onSpawnFail, timeoutMs, env, noReply = false } = {}) {
   const replies = [];
   const execCalls = [];
   let successes = 0;
@@ -101,6 +101,7 @@ function send(endpoint = TOPIC_EP, { spawnFailures = 0, onSpawnFail, timeoutMs, 
       ...(timeoutMs !== undefined && { timeoutMs }),
       ...(env !== undefined && { env }),
       execFileImpl,
+      noReply,
       onDone: outcome => resolve({ outcome, replies, successes, execCalls, calls: recorded() })
     });
   });
@@ -153,6 +154,11 @@ describe('option probe and argv', () => {
     assert.equal(c4ReceiveSupportsOption('--session-group'), false);
   });
 
+  test('no-reply is added only when the installed Core declares it', () => {
+    assert.deepEqual(buildC4ReceiveArgs({ ...base, noReply: true, supportsNoReply: false }), GOLDEN);
+    assert.deepEqual(buildC4ReceiveArgs({ ...base, noReply: true, supportsNoReply: true, supportsSessionGroup: true }), [...GOLDEN, '--session-group', 'dm-oc_x', '--no-reply']);
+  });
+
   test('supported: group appended last', () => {
     writeOptions(SG);
     assert.deepEqual(buildC4ReceiveArgs(base), [...GOLDEN, '--session-group', 'dm-oc_x']);
@@ -196,6 +202,12 @@ describe('rejection classification', () => {
 });
 
 describe('sendToC4 rejection and retry handling', () => {
+  test('passive delivery with an old Core logs outcome and does not call Core or reply', async () => {
+    const result = await send(TOPIC_EP, { noReply: true });
+    assert.equal(result.outcome, 'no_reply_unsupported');
+    assert.equal(result.execCalls.length, 0);
+    assert.equal(result.replies.length, 0);
+  });
   test('new Core: sends the topic group, runs process.execPath with the 35s timeout', async () => {
     writeOptions(SG);
     script({ exit: 0, stdout: '{"ok":true}' });
@@ -466,7 +478,7 @@ describe('index.js wiring (source checks)', () => {
 
   test('every inbound call goes through the wrapper that passes FEISHU_INTERNAL_SECRET', () => {
     assert.match(src, /import \{ sendToC4 as sendToC4Core, createRejectReply \} from '\.\/lib\/c4\.js';/);
-    const wrapper = src.slice(src.indexOf('function sendToC4(source, endpoint, content, onReject, onSuccess = null) {'));
+    const wrapper = src.slice(src.indexOf('function sendToC4(source, endpoint, content, onReject, onSuccess = null, noReply = false) {'));
     assert.ok(wrapper.length < src.length, 'local sendToC4 wrapper exists');
     const body = wrapper.slice(0, wrapper.indexOf('\n}\n'));
     assert.match(body, /sendToC4Core\(source, endpoint, content, onReject, onSuccess,/);
@@ -480,7 +492,7 @@ describe('index.js wiring (source checks)', () => {
     assert.equal(callbacks.length, 2);
     for (const cb of callbacks) {
       assert.match(cb, /removeTyping: \(\) => removeTypingIndicator\(messageId\)/);
-      assert.match(cb, /deliver: \(errMsg\) => sendThreadAwareMessage\(chatId, errMsg, \{ chatType, rootId, parentId, messageId, threadId \}\)/);
+      assert.match(cb, /deliver: (?:passive \? null : )?\(errMsg\) => sendThreadAwareMessage\(chatId, errMsg, \{ chatType, rootId, parentId, messageId, threadId \}\)/);
     }
     const [dm, group] = callbacks;
     assert.ok(!dm.includes('onStored'), 'DMs have no group cursor');

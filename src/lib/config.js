@@ -41,10 +41,13 @@ export const DEFAULT_CONFIG = {
   groupPolicy: 'allowlist',
   // Optional names eligible for automatic @ in group requests. Empty disables it.
   mention: { auto_at_names: [] },
-  // Per-group configuration map
-  // Format: { "oc_xxx": { name, mode, requireMention, allowFrom, historyLimit } }
+  // Optional passive monitoring targets. Empty preserves existing routing.
+  watchMentions: [],
+  // Per-group configuration map; readOnly defaults to false.
+  // Format: { "chat_placeholder": { name, mode, requireMention, allowFrom, historyLimit, readOnly } }
   // mode: "mention" (respond to @mentions) or "smart" (receive all messages)
   groups: {},
+  readOnlyGroups: [],
   // Legacy fields (kept for backward compatibility, migrated to groups on upgrade)
   // group_whitelist: { enabled: true },
   // allowed_groups: [],
