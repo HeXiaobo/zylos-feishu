@@ -53,6 +53,18 @@ test('ordinary group with bot and watched-person mentions remains replyable and 
   assert.doesNotMatch(route.hint, /只读|不许回群/);
 });
 
+test('watched-person mention alone bypasses receive access; a read-only flag alone does not', () => {
+  const watched = resolveWatchMentionRouting({ botMentioned: true, watchMentioned: true, receiveAllowed: false });
+  assert.equal(watched.bypassReceiveAccess, true);
+  assert.equal(watched.deliveryCount, 1);
+  assert.equal(watched.noReply, true);
+
+  const readOnlyDenied = resolveWatchMentionRouting({ botMentioned: true, readOnly: true, receiveAllowed: false });
+  assert.equal(readOnlyDenied.bypassReceiveAccess, false);
+  assert.equal(readOnlyDenied.noReply, true);
+  assert.equal(resolveWatchMentionRouting({ smart: true, receiveAllowed: false }).deliveryCount, 0);
+});
+
 test('read-only group bot-only and double mentions both route passively once', () => {
   for (const watchMentioned of [false, true]) {
     const route = resolveWatchMentionRouting({ botMentioned: true, watchMentioned, readOnly: true });
@@ -81,7 +93,9 @@ test('missing watch and read-only config preserves ordinary main routing', () =>
 
 test('index.js uses the tested routing, no-reply, passive hint, and source helpers', () => {
   const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  assert.match(source, /resolveWatchMentionRouting\(\{ botMentioned: mentioned, watchMentioned: watched\.length > 0, readOnly, smart \}\)/);
+  assert.match(source, /resolveWatchMentionRouting\(\{ botMentioned: mentioned, watchMentioned, readOnly, smart, receiveAllowed \}\)/);
+  assert.match(source, /routing\.bypassReceiveAccess/);
+  assert.match(source, /resolvePassiveGroupName\(chatId\)/);
   assert.match(source, /routing\.noReply/);
   assert.match(source, /passiveHint, passiveSource: passive, messageId/);
   assert.match(source, /formatPassiveSourceLine\(groupName, messageId\)/);

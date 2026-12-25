@@ -24,16 +24,18 @@ export function resolveWatchMentionRouting({
   botMentioned = false,
   watchMentioned = false,
   readOnly = false,
-  smart = false
+  smart = false,
+  receiveAllowed = true
 } = {}) {
-  const shouldDeliver = botMentioned || watchMentioned || smart;
-  const passive = readOnly || (!botMentioned && watchMentioned);
+  const shouldDeliver = botMentioned || watchMentioned || (smart && receiveAllowed);
+  const passive = readOnly || (!botMentioned && watchMentioned) || (watchMentioned && !receiveAllowed);
   const hint = watchMentionInstruction({ passive, watchMentioned });
   return {
     shouldDeliver,
     deliveryCount: shouldDeliver ? 1 : 0,
     passive,
     noReply: passive,
+    bypassReceiveAccess: watchMentioned,
     replyAddress: !passive,
     typing: !passive && (botMentioned || smart),
     hint
