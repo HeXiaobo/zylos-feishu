@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-12-26
+
+### Fixed
+- Deliver files embedded in incoming rich-text posts along with their text (upstream 0.5.1, zylos-ai/zylos-feishu#76).
+  Images, files, and folders share a ten-attachment limit. Downloads use
+  distinct paths, and a failed attachment leaves the rest of the post
+  deliverable. Smart groups without a bot mention receive metadata. Watched
+  and read-only groups keep the no-reply routing and source line.
+
 ## [0.5.4] - 2026-12-25
 
 ### Added

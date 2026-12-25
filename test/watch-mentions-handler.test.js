@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -8,6 +9,7 @@ import { buildEndpoint } from '../src/lib/endpoint.js';
 import { createRejectReply } from '../src/lib/c4.js';
 import { isBotMentioned } from '../src/lib/bot-identity.js';
 import * as watch from '../src/lib/watch-mentions.js';
+import * as postAttachments from '../src/lib/post-attachments.js';
 
 const INDEX_SOURCE = fs.readFileSync(fileURLToPath(new URL('../src/index.js', import.meta.url)), 'utf8');
 const CHAT = 'oc_fake_handler_group';
@@ -47,6 +49,8 @@ function createRuntime(config, { imageResults = [], fileResult = { success: fals
     buildEndpoint,
     isBotMentioned,
     ...watch,
+    ...postAttachments,
+    crypto,
     logMessage: async (...args) => calls.push({ kind: 'history', args }),
     preloadGroupMembers: async () => {},
     getGroupContext: async () => [],
@@ -85,6 +89,7 @@ function createRuntime(config, { imageResults = [], fileResult = { success: fals
     'resolveGroupConfig', 'isGroupAllowed', 'isSmartGroup', 'isSenderAllowedInGroup',
     'getGroupHistoryLimit', 'getGroupName', 'resolvePassiveGroupName', 'resolveMentions',
     'escapeXml', 'formatMessage', 'buildSafeDownloadPath', 'extractPostText',
+    'extractPostBodyText', 'appendPostMetadata', 'downloadPostAttachments',
     'extractMessageContent', 'isOwner', 'isDmAllowed', 'handleMessage'
   ];
   vm.runInContext(functions.map(sourceFunction).join('\n'), env);
@@ -220,6 +225,45 @@ test('passive watched image and file download failures still deliver text and so
     assert.match(coreCalls(runtime)[0].content, /附件没下到/);
     assert.equal(groupWrites(runtime).length, 0);
   });
+});
+
+const filePost = { content: [[{ tag: 'text', text: 'fake post with file' }]], files: [{ file_key: 'file_fake_post', file_name: 'fake-plan.pdf' }] };
+
+test('passive rich-text post with a file is downloaded and delivered without group writes', async t => {
+  for (const [name, config, mentioned] of [
+    ['watched person', groupConfig(), [WATCH]],
+    ['read-only smart group', groupConfig({ mode: 'smart', readOnly: true }), []]
+  ]) {
+    await t.test(name, async () => {
+      const runtime = createRuntime(config, { fileResult: { success: true } });
+      runtime.env.isSenderAllowedInGroup = () => true;
+      await runtime.handle(message('om_fake_post_file', { type: 'post', mentioned, content: filePost }));
+      const [call, ...rest] = coreCalls(runtime);
+      assert.equal(rest.length, 0);
+      assert.equal(call.noReply, true);
+      assert.match(call.content, /fake post with file/);
+      assert.match(call.content, /\[file: fake-plan\.pdf, saved: /);
+      assert.match(call.content, /Passive source group: Fake Group; message_id: om_fake_post_file/);
+      assert.equal(groupWrites(runtime).length, 0);
+    });
+  }
+
+  await t.test('failed download still delivers the text', async () => {
+    const runtime = createRuntime(groupConfig());
+    await runtime.handle(message('om_fake_post_file_failed', { type: 'post', mentioned: [WATCH], content: filePost }));
+    assert.equal(coreCalls(runtime).length, 1);
+    assert.equal(coreCalls(runtime)[0].noReply, true);
+    assert.match(coreCalls(runtime)[0].content, /fake post with file[\s\S]*\[file download failed: fake-plan\.pdf\]/);
+    assert.equal(groupWrites(runtime).length, 0);
+  });
+});
+
+test('smart group post with a file and no mention keeps metadata only', async () => {
+  const runtime = createRuntime(groupConfig({ mode: 'smart' }));
+  await runtime.handle(message('om_fake_post_smart', { type: 'post', content: filePost }));
+  assert.equal(coreCalls(runtime).length, 1);
+  assert.equal(coreCalls(runtime)[0].noReply, false);
+  assert.match(coreCalls(runtime)[0].content, /file_key: file_fake_post, msg_id: om_fake_post_smart/);
 });
 
 test('same-group passive messages share a timed-out lookup and preserve arrival order', async () => {

@@ -1,6 +1,6 @@
 ---
 name: feishu
-version: 0.5.4
+version: 0.5.5
 description: >-
   Feishu (飞书, China) channel, WebSocket or webhook mode. Use to reply to or
   send messages and media to Feishu users or groups, manage DM or group access,
@@ -260,6 +260,10 @@ $ADM migrate-groups                           # Migrate legacy group config to n
 ```
 
 After changes, restart: `pm2 restart zylos-feishu`
+
+## Receiving Messages
+
+Older clients may send incoming files and their accompanying text as two separate messages.
 
 ## Downloading Media by Resource Key
 
