@@ -53,7 +53,7 @@ const fail = s.match(/^ℹ fail (\d+)$/m)?.[1] ?? s.match(/^# fail (\d+)$/m)?.[1
 console.log(`${pass}/${tests} 通过，失败 ${fail}`);
 NODE
 )"
-  set_result "$name" "$status" "$summary；空 HOME、空凭据环境、离线 mock/fixture"
+  set_result "$name" "$status" "${summary}；空 HOME、空凭据环境、离线 mock/fixture"
 }
 run_test '完整 npm test' npm test
 run_test 'send.js 只读群拒绝子测' node --test --test-name-pattern='^send.js subprocess blocks read-only group sends with typed and bare chat endpoints$' test/watch-mentions.test.js
