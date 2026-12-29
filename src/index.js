@@ -7,6 +7,7 @@
  *   - webhook: Express HTTP server for receiving webhook events
  */
 
+import { Worker } from 'node:worker_threads';
 import './lib/load-env.js';
 import express from 'express';
 import crypto from 'crypto';
@@ -1826,6 +1827,16 @@ function shutdown() {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+// Running the CLI and waiting for its filesystem lock must not delay transport startup.
+try {
+  const setup = new Worker(new URL('../hooks/ensure-lark-cli.js', import.meta.url));
+  setup.once('message', result => console.log(`[feishu] lark-cli startup setup: ${result}`));
+  setup.once('error', () => console.warn('[feishu] lark-cli startup setup: warned (worker failed)'));
+  setup.unref();
+} catch {
+  console.warn('[feishu] lark-cli startup setup: warned (could not start worker)');
+}
 
 // Validate credentials
 const creds = getCredentials();

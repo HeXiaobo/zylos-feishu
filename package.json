@@ -1,6 +1,6 @@
 {
   "name": "zylos-feishu",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Feishu communication channel",
   "type": "module",
   "main": "src/index.js",
@@ -12,13 +12,13 @@
   "larkCli": {
     "version": "1.0.81"
   },
-  "homepage": "https://github.com/zylos-ai/zylos-feishu#readme",
+  "homepage": "https://github.com/HeXiaobo/zylos-feishu#readme",
   "bugs": {
-    "url": "https://github.com/zylos-ai/zylos-feishu/issues"
+    "url": "https://github.com/HeXiaobo/zylos-feishu/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zylos-ai/zylos-feishu.git"
+    "url": "git+https://github.com/HeXiaobo/zylos-feishu.git"
   },
   "keywords": [
     "zylos",
@@ -31,6 +31,7 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
+    "@larksuite/cli": "1.0.81",
     "@larksuiteoapi/node-sdk": "^1.0.0",
     "axios": "^1.16.0",
     "dotenv": "^16.4.5",
