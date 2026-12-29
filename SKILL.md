@@ -1,6 +1,6 @@
 ---
 name: feishu
-version: 0.5.5
+version: 0.5.6
 description: >-
   Feishu (飞书, China) channel, WebSocket or webhook mode. Use to reply to or
   send messages and media to Feishu users or groups, manage DM or group access,
@@ -9,6 +9,9 @@ description: >-
   drive, wiki, OKR, approval, attendance, video meetings, minutes, Miaoda/Spark
   apps, OpenAPI.
 type: communication
+engines: {
+  # zylos: ">=X.Y.Z"  # Set the verified Core minimum before release.
+}
 
 c4:
   delivery: stdin
@@ -46,10 +49,25 @@ config:
 
 next-steps: "BEFORE starting the service: 1) Ask user which connection mode to use: 'websocket' (Feishu SDK long connection, simpler setup) or 'webhook' (HTTP webhook, requires public URL). Write choice to connection_mode in ~/zylos/components/feishu/config.json. 2) If WEBHOOK mode: a) verification_token is REQUIRED — ask user to get it from open.feishu.cn/app Event Subscriptions page, write to config.bot.verification_token. b) encrypt_key is optional — if user provides it, write to config.bot.encrypt_key. c) Read domain from ~/zylos/.zylos/config.json and tell user to set Request URL: https://{domain}/feishu/webhook in Event Subscriptions. 3) If WEBSOCKET mode: tell user to go to open.feishu.cn/app Event Subscriptions and select long connection (长连接) mode. No webhook URL or verification token needed. 4) Both modes: user must enable Bot capability and subscribe to im.message.receive_v1 event. 5) Start the service (pm2 restart zylos-feishu)."
 
+bin:
+  lark-cli: node_modules/@larksuite/cli/scripts/run.js
+
 sandbox:
+  persistent_home: true  # lark-cli keeps its user login in HOME
   env:
     - FEISHU_APP_ID
     - FEISHU_APP_SECRET
+    - FEISHU_LANG
+  domains:
+    - open.feishu.cn
+    - "*.feishu.cn"
+    - github.com
+    - objects.githubusercontent.com
+    - release-assets.githubusercontent.com
+    - registry.npmmirror.com
+    - cdn.npmmirror.com
+  public_web:
+    routes: [/feishu/webhook]
 
 http_routes:
   - path: /feishu/webhook
@@ -67,106 +85,116 @@ Feishu communication channel for zylos.
 
 Depends on: comm-bridge (C4 message routing).
 
+## Running lark-cli
+
+- If `zylos component --help` lists `exec`, use `zylos component exec feishu -- lark-cli --profile feishu …` in both Host and Sandbox mode. For each `lark-cli` example below, prepend `zylos component exec feishu --` and keep the original arguments.
+- On older Core without `component exec` (Host only), run `lark-cli --profile feishu …` directly.
+
+Use the same rule for command examples returned by `skills list` and `skills read`. Include `--profile feishu` in every invocation.
+
 ## Bundled Capability Modules (lark-cli)
 
-This skill bundles **27 capability modules** under `references/`, each operating against Feishu via the `lark-cli` binary. **They are not auto-loaded as top-level skills** — Claude Code's skill discovery only scans top-level directories, and these sub-modules live inside this skill. The parent `SKILL.md` (this file) is the entry point.
+The component includes lark-cli with its capability modules. Use `lark-cli --profile feishu skills list` to discover modules and `lark-cli --profile feishu skills read <module>` to read their instructions before invoking commands.
 
-**How to use a module**: when a user's request maps to one of the modules below, `Read` that module's `SKILL.md` first to learn its exact commands/flags, then invoke `lark-cli <module> ...`.
-
-**Prerequisites** (installed automatically by `zylos add feishu` / `zylos upgrade feishu` — see `hooks/post-install-shared.js`):
-- `lark-cli` binary on PATH (`npm install -g @larksuite/cli`).
-- 27 sub-skill folders under `references/lark-*/` (`npx xc-skills add larksuite/cli`).
-- On the host, install and upgrade hooks sync App credentials from `ZYLOS_DIR/.env` (default `~/zylos/.env`) into the lark-cli keychain.
+- Install and upgrade hooks verify the component-owned CLI and synchronize App credentials when available.
 
 A fresh sandbox install skips lark-cli credential sync until the owner approves the App ID and Secret in `sandbox.env`. After approval, the service and lifecycle hooks can read the projected values. A later upgrade or a credential sync rerun in the sandbox can use them.
 
-Sandbox hooks configure lark-cli in the sandbox HOME, which is temporary by default. With persistent HOME enabled, the CLI can reuse that state across sandbox runs. The agent's host-side lark-cli needs its own configuration. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
+Sandbox hooks configure lark-cli in the component's sandbox HOME. Login state survives between sandbox runs only if that HOME is persistent. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
+
+After switching between Host and Sandbox, the service adds this component's lark-cli app profile at startup if it is missing. If lark-cli still reports that it is unconfigured, restart the service with `pm2 restart zylos-feishu`. Sign in again in the new mode with `lark-cli --profile feishu auth login` if you need user access there.
 
 **Identity (`--as bot` vs `--as user`)**:
 
 > ⚠️ **Prefer user identity for content operations.** When querying or editing documents, wiki / knowledge bases, drive files, sheets, or Base via lark-cli, default to `--as user` (OAuth-authorized; the refresh token rotates automatically, with expiry defined by the auth response). Rationale: user-owned content generally requires user identity — the bot identity only sees resources accessible to the bot or its app (bot scopes are granted in the developer console), so bot-identity queries against a user's content typically return empty results. This is a default, not a blanket rule: sub-skills define legitimate bot paths (e.g. Wiki app-owned spaces and bot node creation, Drive version operations, Base bot create/copy and single bot retry), and the target sub-skill's identity guidance takes precedence over this note. Bot identity remains appropriate for IM messaging operations.
 
 - `--as bot` works out of the box for app/tenant-level operations (IM messaging, contacts, events). No extra login needed.
-- `--as user` is the default for content operations (docs, wiki, drive, sheets, Base — see note above) and is required for surfaces tied to a real user's data (calendar, mail-write, tasks, attendance, OKR, minutes, VC-agent). The user runs `lark-cli --profile feishu auth login --domain <name>` once. On auth failure lark-cli exits with a `<domain>_user_login_required` error envelope; the agent should detect this and notify the owner of the login command.
+- `--as user` is the default for content operations (docs, wiki, drive, sheets, Base — see note above) and is required for surfaces tied to a real user's data (calendar, mail-write, tasks, attendance, OKR, minutes, VC-agent). If lark-cli reports `<domain>_user_login_required`, start device authorization.
+
+**Device authorization**
+
+1. Run `lark-cli --profile feishu auth login --domain <name> --no-wait --json` to authorize a domain. For specific missing permissions, use `lark-cli --profile feishu auth login --scope "<scope1> <scope2>" --no-wait --json`.
+2. Generate a QR code with `lark-cli --profile feishu auth qrcode "<verification_url>" --output <qr.png>`. Send the authorization URL and QR code to the user.
+3. After the user confirms authorization, run `lark-cli --profile feishu auth login --device-code <device_code>` using the code returned in step 1.
 
 **Permission fallback strategy**:
 When an operation fails due to missing scope (`missing_scope` / `unauthorized` error):
 1. **Retry with `--as user`** — bot identity has limited scopes; user identity often has broader access. If the bot call fails, retry the same command with `--as user` before giving up.
 2. **If user auth also lacks the scope**, initiate a re-authorization flow. Present the user with two options:
-   - **Minimum permissions** — only the scope(s) required for the current operation: `lark-cli --profile feishu auth login --scope "<missing_scope_1> <missing_scope_2>"`
-   - **Full permissions** — authorize all available scopes at once: `lark-cli --profile feishu auth login --domain all`
-3. Use `--no-wait --json` to get the device flow URL, generate a QR code (`lark-cli auth qrcode`), and send both to the user. After the user confirms, complete with `lark-cli --profile feishu auth login --device-code <code>`.
+   - **Minimum permissions** — only the scope(s) required for the current operation: `lark-cli --profile feishu auth login --scope "<missing_scope_1> <missing_scope_2>" --no-wait --json`
+   - **Full permissions** — authorize all available scopes at once: `lark-cli --profile feishu auth login --domain all --no-wait --json`
+3. Use `--no-wait --json` to get the device flow URL, generate a QR code (`lark-cli --profile feishu auth qrcode`), and send both to the user. After the user confirms, complete with `lark-cli --profile feishu auth login --device-code <code>`.
 4. Do NOT silently fail or tell the user "permission not available" — always offer the re-authorization path.
 5. **All `auth login` invocations MUST include `--profile feishu`** to ensure credentials land in the correct named profile, especially when zylos-lark is also installed on the same machine.
 
 ### Module Index
 
-Path prefix for all entries: `references/`
+Use the module names below with `lark-cli --profile feishu skills read <module>`.
 
 #### Messaging & people
 | Module | Use when… |
 |---|---|
-| `lark-im/SKILL.md` | Send/search messages, manage groups and members, upload/download media (chunked for large files) |
-| `lark-contact/SKILL.md` | Resolve names/emails ↔ open_ids; look up department / contact info |
+| `lark-im` | Send/search messages, manage groups and members, upload/download media (chunked for large files) |
+| `lark-contact` | Resolve names/emails ↔ open_ids; look up department / contact info |
 
 #### Docs & drive
 | Module | Use when… |
 |---|---|
-| `lark-doc/SKILL.md` | Lark Docs v2: create / fetch / update (DocxXML or Markdown); search Drive |
-| `lark-sheets/SKILL.md` | Spreadsheets: create, read/write cells, append rows, find |
-| `lark-slides/SKILL.md` | Presentations: create, read, page/element ops (XML protocol) |
-| `lark-markdown/SKILL.md` | Markdown file create / read / upload / edit |
-| `lark-drive/SKILL.md` | Drive files & folders: upload, download, copy, move, metadata |
-| `lark-wiki/SKILL.md` | Wiki: spaces, members, node hierarchy |
-| `lark-whiteboard/SKILL.md` | Whiteboards: query, export preview image, DSL edits |
+| `lark-doc` | Lark Docs v2: create / fetch / update (DocxXML or Markdown); search Drive |
+| `lark-sheets` | Spreadsheets: create, read/write cells, append rows, find |
+| `lark-slides` | Presentations: create, read, page/element ops (XML protocol) |
+| `lark-markdown` | Markdown file create / read / upload / edit |
+| `lark-drive` | Drive files & folders: upload, download, copy, move, metadata |
+| `lark-wiki` | Wiki: spaces, members, node hierarchy |
+| `lark-whiteboard` | Whiteboards: query, export preview image, DSL edits |
 
 #### Productivity
 | Module | Use when… |
 |---|---|
-| `lark-base/SKILL.md` | Base (multi-dim tables): search base, tables, fields, records, views, dashboards, forms, roles |
-| `lark-calendar/SKILL.md` | Calendar events: agenda, create, update, delete, attendees, reminders |
-| `lark-task/SKILL.md` | Task lists, subtasks, collaborators, status |
-| `lark-mail/SKILL.md` | Mail: draft / send / reply / forward / search; drafts, folders, labels, contacts, attachments, rules |
+| `lark-base` | Base (multi-dim tables): search base, tables, fields, records, views, dashboards, forms, roles |
+| `lark-calendar` | Calendar events: agenda, create, update, delete, attendees, reminders |
+| `lark-task` | Task lists, subtasks, collaborators, status |
+| `lark-mail` | Mail: draft / send / reply / forward / search; drafts, folders, labels, contacts, attachments, rules |
 
 #### HR / workflow
 | Module | Use when… |
 |---|---|
-| `lark-approval/SKILL.md` | Approval instances and tasks |
-| `lark-attendance/SKILL.md` | Personal attendance / clock-in records |
-| `lark-okr/SKILL.md` | OKR cycles, objectives, key results, alignment, metrics |
+| `lark-approval` | Approval instances and tasks |
+| `lark-attendance` | Personal attendance / clock-in records |
+| `lark-okr` | OKR cycles, objectives, key results, alignment, metrics |
 
 #### Meetings & A/V
 | Module | Use when… |
 |---|---|
-| `lark-vc/SKILL.md` | Video conferencing history, meeting summaries (notes/todos/chapters/transcripts), participant snapshots |
-| `lark-vc-agent/SKILL.md` | Have the bot join/leave a live meeting on the user's behalf; consume real-time events |
-| `lark-minutes/SKILL.md` | Minutes: list, basic info, transcripts, AI summaries |
-| `lark-note/SKILL.md` | Meeting notes (纪要): query note detail by note_id, get note_doc_token / verbatim_doc_token, read unified transcripts |
+| `lark-vc` | Video conferencing history, meeting summaries (notes/todos/chapters/transcripts), participant snapshots |
+| `lark-vc-agent` | Have the bot join/leave a live meeting on the user's behalf; consume real-time events |
+| `lark-minutes` | Minutes: list, basic info, transcripts, AI summaries |
+| `lark-note` | Meeting notes (纪要): query note detail by note_id, get note_doc_token / verbatim_doc_token, read unified transcripts |
 
 #### Apps & low-code
 | Module | Use when… |
 |---|---|
-| `lark-apps/SKILL.md` | Miaoda/Spark apps: create, publish HTML sites, local full-stack dev, cloud-based generation, DB ops, release management |
+| `lark-apps` | Miaoda/Spark apps: create, publish HTML sites, local full-stack dev, cloud-based generation, DB ops, release management |
 
 #### Workflows & platform
 | Module | Use when… |
 |---|---|
-| `lark-workflow-meeting-summary/SKILL.md` | Roll up meeting minutes over a time range |
-| `lark-workflow-standup-report/SKILL.md` | Orchestrate calendar + task into a standup summary |
-| `lark-event/SKILL.md` | Subscribe / consume real-time events as NDJSON streams |
-| `lark-openapi-explorer/SKILL.md` | Discover native OpenAPI endpoints not yet wrapped by CLI shortcuts |
-| `lark-skill-maker/SKILL.md` | Author new sub-skills wrapping lark-cli (atomic APIs or multi-step flows) |
-| `lark-shared/SKILL.md` | Shared utilities / types referenced by other modules (rarely invoked directly) |
+| `lark-workflow-meeting-summary` | Roll up meeting minutes over a time range |
+| `lark-workflow-standup-report` | Orchestrate calendar + task into a standup summary |
+| `lark-event` | Subscribe / consume real-time events as NDJSON streams |
+| `lark-openapi-explorer` | Discover native OpenAPI endpoints not yet wrapped by CLI shortcuts |
+| `lark-skill-maker` | Author new sub-skills wrapping lark-cli (atomic APIs or multi-step flows) |
+| `lark-shared` | Shared utilities / types referenced by other modules (rarely invoked directly) |
 
 ### Loading Convention
 
-Before running `lark-cli <module> <subcmd>`:
+Before running `lark-cli --profile feishu <module> <subcmd>`:
 
-1. Read `references/<module>/SKILL.md` to confirm exact subcommands, flags, and required vs. optional args.
-2. If that module's `SKILL.md` references additional docs under its own `references/` subdirectory, read those as well.
-3. Run the command with `--profile feishu`: `lark-cli --profile feishu <module> <subcmd> ...`
+1. Run `lark-cli --profile feishu skills list` and `lark-cli --profile feishu skills read <module>` to confirm exact subcommands, flags, and required vs. optional args.
+2. If the module instructions reference additional documents under `references/`, read each relevant document with `lark-cli --profile feishu skills read <module> references/<file>`.
+3. Run the command with `--profile feishu`: `lark-cli --profile feishu <module> <subcmd> ...`.
 
-The `--profile feishu` flag selects this component's credentials. Always include it — without it, lark-cli uses whichever profile is active, which may belong to zylos-lark if both are installed. The `runLarkCli()` bridge in `src/lib/lark-cli-bridge.js` injects this flag automatically.
+The `--profile feishu` flag selects this component's credentials. Always include it — without it, lark-cli uses whichever profile is active, which may belong to zylos-lark if both are installed.
 
 Skipping step 1 risks calling wrong subcommand names or missing required flags — `lark-cli` is feature-rich and each module covers dozens of subcommands.
 

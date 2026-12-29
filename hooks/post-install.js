@@ -16,18 +16,13 @@
 import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
-import { fileURLToPath } from 'url';
+import { ensureLegacyLarkCli } from './legacy-lark-cli.js';
 import { DATA_DIR, ZYLOS_DIR } from '../src/lib/config.js';
 import {
   requireMinCoreVersion,
   installLarkCliBinary,
-  installLarkCliSkills,
   syncCredentialsToLarkCli,
 } from './post-install-shared.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const SKILL_DIR = path.resolve(__dirname, '..');
 
 // Minimal initial config - full defaults are in src/lib/config.js
 const INITIAL_CONFIG = {
@@ -107,11 +102,11 @@ if (isInteractive) {
 }
 
 // 4. lark-cli integration (idempotent — safe to re-run on reinstall)
-requireMinCoreVersion();
+const coreVersion = requireMinCoreVersion();
 console.log('\nIntegrating lark-cli...');
 try {
   installLarkCliBinary();
-  installLarkCliSkills(SKILL_DIR);
+  ensureLegacyLarkCli(coreVersion);
   syncCredentialsToLarkCli();
 } catch (err) {
   console.error('lark-cli integration failed:', err.message);

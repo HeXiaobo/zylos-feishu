@@ -14,20 +14,15 @@
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { ensureLegacyLarkCli } from './legacy-lark-cli.js';
 import { DATA_DIR } from '../src/lib/config.js';
 import {
   requireMinCoreVersion,
   installLarkCliBinary,
-  installLarkCliSkills,
   syncCredentialsToLarkCli,
 } from './post-install-shared.js';
 
-requireMinCoreVersion();
-
-const __filename_hook = fileURLToPath(import.meta.url);
-const __dirname_hook = path.dirname(__filename_hook);
-const SKILL_DIR = path.resolve(__dirname_hook, '..');
+const coreVersion = requireMinCoreVersion();
 
 function timestampSuffix() {
   return new Date().toISOString().replace(/[:.]/g, '-');
@@ -322,19 +317,11 @@ if (fs.existsSync(configPath)) {
   console.log('No config file found, skipping migrations.');
 }
 
-// lark-cli integration migration
-//
-// Legacy zylos-feishu installs (pre-bundle) have only .env credentials and
-// no lark-cli on PATH / no references/. This block brings them in line
-// with the current install layout. All three steps are idempotent:
-//   - installLarkCliBinary:    no-op when `lark-cli` is already at target version
-//   - installLarkCliSkills:    no-op when all sub-skills present at target version
-//   - syncCredentialsToLarkCli: overwrites keychain every run, so secret
-//                                rotations propagate after `zylos upgrade feishu`
+// Verify the packaged CLI and synchronize current credentials.
 console.log('\nEnsuring lark-cli integration is in place...');
 try {
   installLarkCliBinary();
-  installLarkCliSkills(SKILL_DIR);
+  ensureLegacyLarkCli(coreVersion);
   syncCredentialsToLarkCli();
 } catch (err) {
   console.error('lark-cli integration migration failed:', err.message);

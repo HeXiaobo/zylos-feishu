@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.6] - 2026-12-30
+
+### Added
+- Feishu can run in a Core 1.4 component sandbox. User logins in lark-cli
+  persist across sandbox restarts.
+
+### Changed
+- lark-cli now installs with the component.
+- If `zylos component --help` lists `exec`, run
+  `zylos component exec feishu -- lark-cli --profile feishu …` in Host and
+  Sandbox mode. On older Core in Host mode, keep using
+  `lark-cli --profile feishu …` directly.
+- When sending or downloading files through `component exec`, use
+  `~/zylos/workspace/share/feishu/`. Put files to send there, use
+  relative paths in lark-cli, and find downloads there.
+
+### Upgrade notes
+- Sandbox mode requires Core 1.4.0 or later. If you run this component in a
+  sandbox on an older Core, upgrade Core first. Host mode is unaffected by
+  this version requirement.
+- If both Lark and Feishu are installed, upgrade both components together.
+
+- Upstream 0.5.2, zylos-ai/zylos-feishu#78.
+
 ## [0.5.5] - 2026-12-26
 
 ### Fixed
