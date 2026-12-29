@@ -12,13 +12,13 @@
   "larkCli": {
     "version": "1.0.81"
   },
-  "homepage": "https://github.com/HeXiaobo/zylos-feishu#readme",
+  "homepage": "https://github.com/zylos-ai/zylos-feishu#readme",
   "bugs": {
-    "url": "https://github.com/HeXiaobo/zylos-feishu/issues"
+    "url": "https://github.com/zylos-ai/zylos-feishu/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/HeXiaobo/zylos-feishu.git"
+    "url": "git+https://github.com/zylos-ai/zylos-feishu.git"
   },
   "keywords": [
     "zylos",

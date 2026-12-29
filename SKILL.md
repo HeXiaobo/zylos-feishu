@@ -36,7 +36,7 @@ lifecycle:
     - data/
 
 upgrade:
-  repo: HeXiaobo/zylos-feishu
+  repo: zylos-ai/zylos-feishu
   branch: main
 
 config:
